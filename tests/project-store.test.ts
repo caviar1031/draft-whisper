@@ -83,3 +83,143 @@ for (const selectedProject of [null, "Saved project"]) {
     }
   })
 }
+
+test("opening the app does not write the localStorage project over dw-core", async () => {
+  const offlineDefault = {
+    ...createDefaultProject(),
+    sentences: [
+      {
+        id: "default-sentence",
+        text: "Default copy from the last time the app was open",
+        styleInstruction: "",
+        status: "completed",
+        audioPath: null,
+        audioHistory: [],
+        duration: null,
+      },
+    ],
+  }
+  const offlineEpisode = {
+    ...createDefaultProject(),
+    sentences: [
+      {
+        id: "episode-sentence",
+        text: "Episode copy from the last time the app was open",
+        styleInstruction: "",
+        status: "completed",
+        audioPath: null,
+        audioHistory: [],
+        duration: null,
+      },
+    ],
+  }
+  const changedWhileClosed = {
+    ...offlineEpisode,
+    sentences: [
+      {
+        ...offlineEpisode.sentences[0],
+        text: "Changed by an agent while the app was closed",
+      },
+    ],
+  }
+  const records = new Map<string, string>([
+    [projectStorageKey(null), JSON.stringify(offlineDefault)],
+    [projectStorageKey("Episode"), JSON.stringify(offlineEpisode)],
+  ])
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+  const writesKey = "__dwStartupCoreWrites"
+  const previousWrites = Object.getOwnPropertyDescriptor(globalThis, writesKey)
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => records.get(key) ?? null,
+      setItem: (key: string, value: string) => records.set(key, value),
+      removeItem: (key: string) => records.delete(key),
+      get length() {
+        return records.size
+      },
+      key: (index: number) => [...records.keys()][index] ?? null,
+    },
+  })
+  Object.defineProperty(globalThis, writesKey, {
+    configurable: true,
+    writable: true,
+    value: [] as Array<{ projectName: string | null; text: string | null }>,
+  })
+  const settings = { project: null, apiConfigs: [], defaultApiConfigId: null }
+  const settingsModule = `data:text/javascript,${encodeURIComponent(
+    `export const useSettingsStore = { getState: () => (${JSON.stringify(settings)}) }`,
+  )}`
+  const coreModule = `data:text/javascript,${encodeURIComponent(
+    `export function isTauriRuntime() { return true }
+export function saveCoreProject(projectName, project) {
+  const text = project?.sentences?.[0]?.text ?? null
+  globalThis.${writesKey}.push({ projectName, text })
+  return Promise.resolve(project)
+}`,
+  )}`
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "@/stores/settings-store") {
+        return { url: settingsModule, shortCircuit: true }
+      }
+      if (specifier === "@/services/core") {
+        return { url: coreModule, shortCircuit: true }
+      }
+      if (specifier.startsWith("@/")) {
+        return nextResolve(
+          pathToFileURL(path.join(sourceRoot, `${specifier.slice(2)}.ts`)).href,
+          context,
+        )
+      }
+      return nextResolve(specifier, context)
+    },
+  })
+  try {
+    const url = pathToFileURL(path.join(sourceRoot, "stores/project-store.ts"))
+    url.searchParams.set("startup", "core-overwrite")
+    const { useProjectStore } = await import(url.href)
+    const writes = () =>
+      (globalThis as Record<string, Array<{ projectName: string | null; text: string | null }>>)[
+        writesKey
+      ]
+
+    // App mounts and reloads the saved project before useCoreSync reads dw-core.
+    useProjectStore.getState().loadProject("Episode")
+    assert.deepEqual(writes(), [])
+
+    useProjectStore.getState().updateSentence("episode-sentence", {
+      text: "Typed before hydration",
+    })
+    useProjectStore.getState().hydrateFromCore("Episode", changedWhileClosed)
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    assert.deepEqual(writes(), [])
+    assert.equal(
+      useProjectStore.getState().sentences[0]?.text,
+      changedWhileClosed.sentences[0].text,
+    )
+    assert.equal(
+      JSON.parse(records.get(projectStorageKey("Episode"))!).sentences[0].text,
+      changedWhileClosed.sentences[0].text,
+    )
+    assert.equal(
+      JSON.parse(records.get(projectStorageKey(null))!).sentences[0].text,
+      offlineDefault.sentences[0].text,
+    )
+
+    useProjectStore.getState().updateSentence("episode-sentence", { text: "Edited after open" })
+    useProjectStore.getState().loadProject(null)
+    assert.deepEqual(writes(), [{ projectName: "Episode", text: "Edited after open" }])
+    assert.equal(
+      JSON.parse(records.get(projectStorageKey("Episode"))!).sentences[0].text,
+      "Edited after open",
+    )
+    assert.equal(useProjectStore.getState().sentences[0]?.text, offlineDefault.sentences[0].text)
+  } finally {
+    hooks.deregister()
+    if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage)
+    else Reflect.deleteProperty(globalThis, "localStorage")
+    if (previousWrites) Object.defineProperty(globalThis, writesKey, previousWrites)
+    else Reflect.deleteProperty(globalThis, writesKey)
+  }
+})

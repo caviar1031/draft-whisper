@@ -257,6 +257,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     })
   },
   hydrateFromCore: (project, data) => {
+    coreHydrated = true
     set({
       currentProject: project,
       apiConfigId: data.apiConfigId,
@@ -296,18 +297,28 @@ function projectToSave(state: ProjectState): Project {
 
 function persistProjectDual(projectName: string | null, data: Project): void {
   saveProjectToStorage(projectName, data)
-  if (isTauriRuntime()) {
-    void saveCoreProject(projectName, data).catch((error) => {
-      console.error("Failed to persist project to dw-core:", error)
-    })
-  }
+  if (!coreHydrated || !isTauriRuntime()) return
+  void saveCoreProject(projectName, data).catch((error) => {
+    console.error("Failed to persist project to dw-core:", error)
+  })
 }
+
+/**
+ * dw-core JSON is the shared source of truth with `draft-whisper-mcp`.
+ * The store is first filled from localStorage, and App calls `loadProject`
+ * before `useCoreSync` reads that JSON. Writes stay local until the first
+ * successful hydration so startup cannot put the older copy back.
+ */
+let coreHydrated = false
 
 /** 保存当前项目（debounced，300ms） */
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 function saveCurrentProject(state: ProjectState): void {
   if (saveTimer) clearTimeout(saveTimer)
+  const scheduledBeforeHydration = !coreHydrated
   saveTimer = setTimeout(() => {
+    saveTimer = null
+    if (scheduledBeforeHydration || !coreHydrated) return
     persistProjectDual(state.currentProject, projectToSave(state))
   }, 300)
 }
