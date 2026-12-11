@@ -1,8 +1,9 @@
 import { create } from "zustand"
 import { cleanupAudioFiles, invalidateAudioUrl, revokeAllAudioUrls } from "@/services/audio"
+import { isTauriRuntime, saveCoreProject } from "@/services/core"
 import { useSettingsStore } from "@/stores/settings-store"
 import type { Project } from "@/types/project"
-import type { Sentence } from "@/types/sentence"
+import type { Sentence, SentenceStatus } from "@/types/sentence"
 import type { AudioFormat, TtsMode } from "@/types/tts"
 import {
   decodePersistedProject,
@@ -47,6 +48,16 @@ export interface ProjectState extends Project {
   switchAudioVersion: (id: string, historyIndex: number) => void
   /** 切换项目：先保存当前，再加载目标 */
   loadProject: (project: string | null) => void
+  /** 从后端 Core 静默水合项目数据（不触发回写） */
+  hydrateFromCore: (project: string | null, data: Project) => void
+  /** 响应外部 MCP 的实时单句生成进度推送 */
+  applyGenerationProgress: (
+    project: string | null,
+    sentenceId: string,
+    status: SentenceStatus,
+    audioPath: string | null,
+    errorMessage: string | null,
+  ) => void
 }
 
 // Hydrate before any save or project switch can overwrite persisted content.
@@ -245,6 +256,32 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
       sentences: data.sentences,
     })
   },
+  hydrateFromCore: (project, data) => {
+    set({
+      currentProject: project,
+      apiConfigId: data.apiConfigId,
+      mode: data.mode,
+      outputFormat: data.outputFormat,
+      voiceConfigs: data.voiceConfigs,
+      sentences: data.sentences,
+    })
+    saveProjectToStorage(project, data)
+  },
+  applyGenerationProgress: (project, sentenceId, status, audioPath, errorMessage) => {
+    if (get().currentProject !== project) return
+    set((state) => ({
+      sentences: state.sentences.map((s) =>
+        s.id === sentenceId
+          ? {
+              ...s,
+              status,
+              audioPath: audioPath ?? s.audioPath,
+              errorMessage: errorMessage ?? undefined,
+            }
+          : s,
+      ),
+    }))
+  },
 }))
 
 function projectToSave(state: ProjectState): Project {
@@ -257,12 +294,21 @@ function projectToSave(state: ProjectState): Project {
   }
 }
 
+function persistProjectDual(projectName: string | null, data: Project): void {
+  saveProjectToStorage(projectName, data)
+  if (isTauriRuntime()) {
+    void saveCoreProject(projectName, data).catch((error) => {
+      console.error("Failed to persist project to dw-core:", error)
+    })
+  }
+}
+
 /** 保存当前项目（debounced，300ms） */
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 function saveCurrentProject(state: ProjectState): void {
   if (saveTimer) clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
-    saveProjectToStorage(state.currentProject, projectToSave(state))
+    persistProjectDual(state.currentProject, projectToSave(state))
   }, 300)
 }
 
@@ -272,7 +318,7 @@ function flushAndSave(state: ProjectState): void {
     clearTimeout(saveTimer)
     saveTimer = null
   }
-  saveProjectToStorage(state.currentProject, projectToSave(state))
+  persistProjectDual(state.currentProject, projectToSave(state))
 }
 
 /**

@@ -10,8 +10,8 @@ import type { TtsParams } from "@/types/tts"
 import { retainRecentAudioVersions } from "@/utils/audio-history"
 import { GenerationTaskRegistry } from "@/utils/generation-tasks"
 import { resolveCapability } from "@/utils/provider-catalog"
+import { resolveEffectiveProjectVoice } from "@/utils/resolved-project-voice"
 import { getTtsConfigurationError, resolvePerformancePrompt } from "@/utils/tts-config"
-import { resolveProjectVoiceResources } from "@/utils/voice-resources"
 
 export function useTtsGeneration() {
   const updateSentence = useProjectStore((s) => s.updateSentence)
@@ -42,29 +42,18 @@ export function useTtsGeneration() {
       const projState = useProjectStore.getState()
       const apiConfig = settings.apiConfigs.find((config) => config.id === projState.apiConfigId)
       const capability = apiConfig ? resolveCapability(apiConfig, projState.mode) : null
-      const voiceResources = resolveProjectVoiceResources(
-        {
-          voiceDesignId: projState.voiceConfigs["voice-design"].presetId,
-          voiceDesignPrompt: projState.voiceConfigs["voice-design"].prompt,
-          voiceCloneSampleId: projState.voiceConfigs["voice-clone"].sampleId,
-          voiceClonePath: projState.voiceConfigs["voice-clone"].samplePath,
-        },
+      const effectiveVoice = resolveEffectiveProjectVoice(
+        projState,
         useVoiceDesignStore.getState().designs,
         useVoiceSampleStore.getState().samples,
       )
-      const performancePrompt =
-        projState.mode === "basic"
-          ? projState.voiceConfigs.basic.performancePrompt
-          : projState.mode === "voice-clone"
-            ? projState.voiceConfigs["voice-clone"].performancePrompt
-            : ""
       const resolvedProject = {
         apiConfigId: projState.apiConfigId,
         mode: projState.mode,
         outputFormat: projState.outputFormat,
-        voice: projState.voiceConfigs.basic.voice,
-        voiceDesignPrompt: voiceResources.voiceDesignPrompt,
-        voiceClonePath: voiceResources.voiceClonePath,
+        voice: effectiveVoice.voice,
+        voiceDesignPrompt: effectiveVoice.voiceDesignPrompt,
+        voiceClonePath: effectiveVoice.voiceClonePath,
       }
       const configurationError = getTtsConfigurationError(
         resolvedProject,
@@ -78,10 +67,10 @@ export function useTtsGeneration() {
         apiKey: settings.apiKeys[apiConfig.id] ?? "",
         model: capability.modelId,
         mode: projState.mode,
-        voice: projState.mode === "basic" ? projState.voiceConfigs.basic.voice : "",
+        voice: projState.mode === "basic" ? effectiveVoice.voice : "",
         voiceDesignPrompt: resolvedProject.voiceDesignPrompt,
         voiceClonePath: resolvedProject.voiceClonePath,
-        performancePrompt,
+        performancePrompt: effectiveVoice.performancePrompt,
         audioFormat: projState.outputFormat,
       }
       const concurrency = settings.concurrency

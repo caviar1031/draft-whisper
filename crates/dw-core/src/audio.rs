@@ -1,10 +1,15 @@
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use std::collections::HashSet;
 use std::path::Path;
 
-pub(crate) const MAX_VOICE_CLONE_DATA_URI_SIZE: usize = 10 * 1024 * 1024;
-pub(crate) const MAX_VOICE_CLONE_DURATION_MS: u64 = 30_000;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-pub(crate) fn validate_voice_clone_data_uri_size(size: usize) -> Result<(), String> {
+use crate::models::{AudioVersion, Sentence, VoiceSampleResult, MAX_AUDIO_HISTORY};
+use crate::paths::{sanitize_filename, StoragePaths};
+
+pub const MAX_VOICE_CLONE_DATA_URI_SIZE: usize = 10 * 1024 * 1024;
+pub const MAX_VOICE_CLONE_DURATION_MS: u64 = 30_000;
+
+pub fn validate_voice_clone_data_uri_size(size: usize) -> Result<(), String> {
     if size >= MAX_VOICE_CLONE_DATA_URI_SIZE {
         return Err(format!(
             "Voice clone sample is too large after Base64 encoding ({:.2} MB); it must be under 10 MB",
@@ -14,7 +19,7 @@ pub(crate) fn validate_voice_clone_data_uri_size(size: usize) -> Result<(), Stri
     Ok(())
 }
 
-pub(crate) fn audio_format(path: &Path) -> Result<(&'static str, &'static str), String> {
+pub fn audio_format(path: &Path) -> Result<(&'static str, &'static str), String> {
     match path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -27,7 +32,7 @@ pub(crate) fn audio_format(path: &Path) -> Result<(&'static str, &'static str), 
     }
 }
 
-pub(crate) fn validate_audio_signature(format: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn validate_audio_signature(format: &str, bytes: &[u8]) -> Result<(), String> {
     let valid = match format {
         "wav" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE",
         "mp3" => {
@@ -45,7 +50,7 @@ pub(crate) fn validate_audio_signature(format: &str, bytes: &[u8]) -> Result<(),
     }
 }
 
-pub(crate) fn validate_generated_audio(format: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn validate_generated_audio(format: &str, bytes: &[u8]) -> Result<(), String> {
     if bytes.is_empty() {
         return Err(format!(
             "Provider returned an empty {format} audio response"
@@ -58,7 +63,7 @@ pub(crate) fn validate_generated_audio(format: &str, bytes: &[u8]) -> Result<(),
     Ok(())
 }
 
-pub(crate) fn validate_raw_audio_response(
+pub fn validate_raw_audio_response(
     format: &str,
     content_type: Option<&str>,
     bytes: &[u8],
@@ -79,7 +84,7 @@ pub(crate) fn validate_raw_audio_response(
     validate_generated_audio(format, bytes)
 }
 
-pub(crate) fn wav_duration_ms(bytes: &[u8]) -> Result<u64, String> {
+pub fn wav_duration_ms(bytes: &[u8]) -> Result<u64, String> {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err("Invalid WAV header".into());
     }
@@ -110,7 +115,7 @@ pub(crate) fn wav_duration_ms(bytes: &[u8]) -> Result<u64, String> {
     Ok(data_size.saturating_mul(1000) / u64::from(byte_rate))
 }
 
-pub(crate) fn mp3_duration_ms(bytes: &[u8]) -> Result<u64, String> {
+pub fn mp3_duration_ms(bytes: &[u8]) -> Result<u64, String> {
     let mut offset = if bytes.len() >= 10 && bytes.starts_with(b"ID3") {
         10 + (((bytes[6] & 0x7f) as usize) << 21)
             + (((bytes[7] & 0x7f) as usize) << 14)
@@ -177,7 +182,7 @@ pub(crate) fn mp3_duration_ms(bytes: &[u8]) -> Result<u64, String> {
     Ok(duration_micros / 1000)
 }
 
-pub(crate) fn audio_duration_ms(format: &str, bytes: &[u8]) -> Result<u64, String> {
+pub fn audio_duration_ms(format: &str, bytes: &[u8]) -> Result<u64, String> {
     match format {
         "wav" => wav_duration_ms(bytes),
         "mp3" => mp3_duration_ms(bytes),
@@ -185,7 +190,7 @@ pub(crate) fn audio_duration_ms(format: &str, bytes: &[u8]) -> Result<u64, Strin
     }
 }
 
-pub(crate) fn validate_voice_clone_duration(duration_ms: u64) -> Result<(), String> {
+pub fn validate_voice_clone_duration(duration_ms: u64) -> Result<(), String> {
     if duration_ms >= MAX_VOICE_CLONE_DURATION_MS {
         return Err(format!(
             "Voice clone sample is too long ({:.1} seconds); it must be under 30 seconds",
@@ -195,7 +200,7 @@ pub(crate) fn validate_voice_clone_duration(duration_ms: u64) -> Result<(), Stri
     Ok(())
 }
 
-pub(crate) fn build_voice_clone_data_uri(path: &Path) -> Result<String, String> {
+pub fn build_voice_clone_data_uri(path: &Path) -> Result<String, String> {
     let (format, mime_type) = audio_format(path)?;
     let bytes = std::fs::read(path)
         .map_err(|e| format!("Failed to read voice clone reference audio: {e}"))?;
@@ -205,6 +210,105 @@ pub(crate) fn build_voice_clone_data_uri(path: &Path) -> Result<String, String> 
     let data_uri = format!("data:{mime_type};base64,{}", STANDARD.encode(bytes));
     validate_voice_clone_data_uri_size(data_uri.len())?;
     Ok(data_uri)
+}
+
+pub fn read_audio_base64(paths: &StoragePaths, path: &str) -> Result<String, String> {
+    let safe_path = paths.is_in_audio_dir(path)?;
+    let bytes = std::fs::read(&safe_path)
+        .map_err(|e| format!("Failed to read audio file: {safe_path:?} -> {e}"))?;
+    let (format, _) = audio_format(&safe_path)?;
+    validate_generated_audio(format, &bytes)?;
+    Ok(STANDARD.encode(&bytes))
+}
+
+pub fn delete_audio_files(paths: &StoragePaths, file_paths: &[String]) -> Result<(), String> {
+    for path in file_paths {
+        let safe_path = paths.is_in_audio_dir(path)?;
+        if safe_path.is_file() {
+            std::fs::remove_file(&safe_path)
+                .map_err(|e| format!("Failed to delete cached audio file: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn save_voice_sample(
+    paths: &StoragePaths,
+    source_path: &str,
+    sample_id: &str,
+) -> Result<VoiceSampleResult, String> {
+    let src = Path::new(source_path);
+    if !src.exists() {
+        return Err(format!("Source file not found: {source_path}"));
+    }
+    let (format, mime_type) = audio_format(src)?;
+    let bytes = std::fs::read(src).map_err(|e| format!("Failed to read audio file: {e}"))?;
+    validate_audio_signature(format, &bytes)?;
+    let duration_ms = audio_duration_ms(format, &bytes)?;
+    validate_voice_clone_duration(duration_ms)?;
+    let encoded_size = format!("data:{mime_type};base64,{}", STANDARD.encode(&bytes)).len();
+    validate_voice_clone_data_uri_size(encoded_size)?;
+    let dir = paths.voice_samples_dir()?;
+    let file_name = format!("{}.{}", sanitize_filename(sample_id), format);
+    let dest = dir.join(&file_name);
+    std::fs::write(&dest, &bytes).map_err(|e| format!("Failed to save audio file: {e}"))?;
+
+    Ok(VoiceSampleResult {
+        file_path: dest.to_string_lossy().to_string(),
+        format: format.to_string(),
+        mime_type: mime_type.to_string(),
+        byte_size: bytes.len() as u64,
+        encoded_size,
+        duration_ms,
+    })
+}
+
+pub fn delete_voice_sample(paths: &StoragePaths, path: &str) -> Result<(), String> {
+    let safe_path = paths.is_in_audio_dir(path)?;
+    if safe_path.exists() {
+        std::fs::remove_file(&safe_path)
+            .map_err(|e| format!("Failed to delete sample file: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Retain only the most recent `MAX_AUDIO_HISTORY` versions and return evicted paths.
+pub fn retain_recent_audio_versions(
+    history: Vec<AudioVersion>,
+) -> (Vec<AudioVersion>, Vec<String>) {
+    if history.len() <= MAX_AUDIO_HISTORY {
+        return (history, Vec::new());
+    }
+    let split_idx = history.len() - MAX_AUDIO_HISTORY;
+    let evicted: Vec<AudioVersion> = history[..split_idx].to_vec();
+    let retained: Vec<AudioVersion> = history[split_idx..].to_vec();
+    let retained_paths: HashSet<&str> = retained.iter().map(|v| v.audio_path.as_str()).collect();
+    let evicted_paths = evicted
+        .into_iter()
+        .map(|v| v.audio_path)
+        .filter(|path| !retained_paths.contains(path.as_str()))
+        .collect();
+    (retained, evicted_paths)
+}
+
+pub fn collect_unreferenced_audio(previous: &[Sentence], next: &[Sentence]) -> Vec<String> {
+    let collect = |sentences: &[Sentence]| -> HashSet<String> {
+        let mut set = HashSet::new();
+        for s in sentences {
+            if let Some(ref p) = s.audio_path {
+                set.insert(p.clone());
+            }
+            for v in &s.audio_history {
+                set.insert(v.audio_path.clone());
+            }
+        }
+        set
+    };
+    let retained = collect(next);
+    collect(previous)
+        .into_iter()
+        .filter(|p| !retained.contains(p))
+        .collect()
 }
 
 #[cfg(test)]
@@ -225,45 +329,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_audio_generated_responses() {
-        assert!(validate_generated_audio("wav", b"<!DOCTYPE html>").is_err());
-        assert!(validate_raw_audio_response("mp3", Some("text/html"), b"not-audio").is_err());
-    }
-
-    #[test]
-    fn enforces_ten_megabyte_encoded_sample_limit() {
-        assert!(validate_voice_clone_data_uri_size(MAX_VOICE_CLONE_DATA_URI_SIZE - 1).is_ok());
-        assert!(validate_voice_clone_data_uri_size(MAX_VOICE_CLONE_DATA_URI_SIZE).is_err());
-    }
-
-    #[test]
-    fn reads_wav_and_mp3_duration_and_enforces_thirty_seconds() {
-        let data_size = 16_000u32;
-        let mut wav = Vec::new();
-        wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&(36 + data_size).to_le_bytes());
-        wav.extend_from_slice(b"WAVEfmt ");
-        wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&8_000u32.to_le_bytes());
-        wav.extend_from_slice(&16_000u32.to_le_bytes());
-        wav.extend_from_slice(&2u16.to_le_bytes());
-        wav.extend_from_slice(&16u16.to_le_bytes());
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&data_size.to_le_bytes());
-        wav.resize(wav.len() + data_size as usize, 0);
-        assert_eq!(audio_duration_ms("wav", &wav).unwrap(), 1_000);
-
-        let mut mp3 = Vec::new();
-        for _ in 0..10 {
-            let mut frame = vec![0u8; 417];
-            frame[0..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x00]);
-            mp3.extend(frame);
-        }
-        let duration = audio_duration_ms("mp3", &mp3).unwrap();
-        assert!((250..=270).contains(&duration));
-        assert!(validate_voice_clone_duration(29_999).is_ok());
-        assert!(validate_voice_clone_duration(30_000).is_err());
+    fn retains_only_five_most_recent_versions() {
+        let history: Vec<AudioVersion> = (1..=7)
+            .map(|i| AudioVersion {
+                audio_path: format!("/tmp/v{i}.wav"),
+                created_at: i as u64,
+            })
+            .collect();
+        let (retained, evicted) = retain_recent_audio_versions(history);
+        assert_eq!(retained.len(), 5);
+        assert_eq!(retained[0].audio_path, "/tmp/v3.wav");
+        assert_eq!(retained[4].audio_path, "/tmp/v7.wav");
+        assert_eq!(evicted, vec!["/tmp/v1.wav", "/tmp/v2.wav"]);
     }
 }

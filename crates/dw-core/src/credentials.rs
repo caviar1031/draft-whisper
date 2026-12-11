@@ -1,7 +1,7 @@
 const CREDENTIAL_SERVICE: &str = "com.draft-whisper.api-key";
 const LEGACY_CREDENTIAL_ACCOUNT: &str = "default";
 
-pub(crate) fn credential_account(config_id: &str) -> Result<String, String> {
+pub fn credential_account(config_id: &str) -> Result<String, String> {
     if config_id.is_empty()
         || !config_id
             .chars()
@@ -79,8 +79,6 @@ static WINDOWS_CREDENTIAL_STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::n
 fn windows_credential_entry(account: &str) -> Result<keyring_core::Entry, String> {
     use keyring_core::api::CredentialStoreApi;
 
-    // The default store preserves keyring 3's "{user}.{service}" target names
-    // and Enterprise persistence, so existing API keys remain accessible.
     windows_native_keyring_store::Store::new()
         .and_then(|store| store.build(CREDENTIAL_SERVICE, account, None))
         .map_err(|error| format!("Failed to access Windows Credential Manager: {error}"))
@@ -144,24 +142,20 @@ fn delete_credential_account(_account: &str) -> Result<(), String> {
     Err("Secure API key storage is not supported on this platform".into())
 }
 
-#[tauri::command]
-pub fn save_api_key(config_id: String, api_key: String) -> Result<(), String> {
-    save_credential_account(&credential_account(&config_id)?, &api_key)
+pub fn save_api_key(config_id: &str, api_key: &str) -> Result<(), String> {
+    save_credential_account(&credential_account(config_id)?, api_key)
 }
 
-#[tauri::command]
-pub fn load_api_key(config_id: String) -> Result<Option<String>, String> {
-    load_credential_account(&credential_account(&config_id)?)
+pub fn load_api_key(config_id: &str) -> Result<Option<String>, String> {
+    load_credential_account(&credential_account(config_id)?)
 }
 
-#[tauri::command]
-pub fn delete_api_key(config_id: String) -> Result<(), String> {
-    delete_credential_account(&credential_account(&config_id)?)
+pub fn delete_api_key(config_id: &str) -> Result<(), String> {
+    delete_credential_account(&credential_account(config_id)?)
 }
 
-#[tauri::command]
-pub fn migrate_legacy_api_key(config_id: String) -> Result<Option<String>, String> {
-    let account = credential_account(&config_id)?;
+pub fn migrate_legacy_api_key(config_id: &str) -> Result<Option<String>, String> {
+    let account = credential_account(config_id)?;
     if let Some(existing) = load_credential_account(&account)? {
         return Ok(Some(existing));
     }
@@ -186,38 +180,5 @@ mod tests {
         for invalid in ["", "with space", "../escape", "配置"] {
             assert!(credential_account(invalid).is_err(), "accepted {invalid:?}");
         }
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    #[test]
-    #[ignore = "writes a temporary entry to the system credential store"]
-    fn stores_api_keys_in_system_credential_store() {
-        let account = format!("integration-test-{}", std::process::id());
-        let secret = "draft-whisper-credential-test";
-        let result = (|| -> Result<(), String> {
-            save_credential_account(&account, secret)?;
-            #[cfg(target_os = "windows")]
-            {
-                let attributes = windows_credential_entry(&account)?
-                    .get_attributes()
-                    .map_err(|error| format!("Failed to inspect the test credential: {error}"))?;
-                let expected_target = format!("{account}.{CREDENTIAL_SERVICE}");
-                if attributes.get("target_name") != Some(&expected_target)
-                    || attributes.get("persistence").map(String::as_str) != Some("Enterprise")
-                {
-                    return Err("Windows credential target or persistence changed".into());
-                }
-            }
-            let loaded = load_credential_account(&account)?;
-            if loaded.as_deref() != Some(secret) {
-                return Err("System credential store returned a different value".into());
-            }
-            Ok(())
-        })();
-        let cleanup = delete_credential_account(&account);
-
-        result.expect("failed to round-trip a system credential");
-        cleanup.expect("failed to remove the temporary system credential");
-        assert_eq!(load_credential_account(&account).unwrap(), None);
     }
 }

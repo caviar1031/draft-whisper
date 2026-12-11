@@ -23,6 +23,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
+dw-core = { path = "../crates/dw-core" }
+dw-mcp = { path = "../crates/dw-mcp" }
 serde_json = "1.0.154"
 serde = { version = "1.0.229", features = ["derive"] }
 log = "0.4.35"
@@ -32,6 +34,7 @@ tauri-plugin-dialog = "2.8.4"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 base64 = "0.23.1"
 tauri-plugin-opener = "2.7.2"
+tokio = { version = "1.54.1", features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
 # Windows API Key 安全存储 — 使用系统 Credential Manager
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring-core = "1.0.1"

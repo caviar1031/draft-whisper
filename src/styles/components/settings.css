@@ -807,4 +807,135 @@
     color: var(--state-error);
     border-color: var(--state-error);
   }
+
+  /* ===== MCP Integration ===== */
+  .dw-preference-card.dw-mcp-card {
+    overflow: hidden;
+  }
+
+  .dw-preference-row.dw-mcp-row-stack {
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  .dw-mcp-row-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .dw-mcp-command-box {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    height: 34px;
+    padding: 0 6px 0 11px;
+    box-sizing: border-box;
+    overflow: hidden;
+    border: 1px solid var(--glass-divider);
+    border-radius: 9px;
+    background: var(--glass-surface);
+  }
+
+  .dw-mcp-command-text {
+    display: block;
+    flex: 1 1 0;
+    width: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-800);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11.5px;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .dw-mcp-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-400);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+
+  .dw-mcp-icon-btn:hover {
+    background: var(--glass-divider);
+    color: var(--text-800);
+  }
+
+  .dw-mcp-icon-btn.is-copied {
+    color: var(--state-ready);
+  }
+
+  .dw-mcp-action-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--brand-600);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.14s ease, opacity 0.14s ease;
+  }
+
+  .dw-mcp-action-link:hover:not(:disabled) {
+    background: rgba(0, 122, 255, 0.08);
+  }
+
+  .dw-mcp-action-link:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .dw-mcp-action-link.is-installed {
+    color: var(--text-400);
+  }
+
+  .dw-mcp-action-link.is-installed:hover:not(:disabled) {
+    color: var(--state-error);
+    background: rgba(255, 59, 48, 0.08);
+  }
+
+  .dw-mcp-status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-400);
+    flex-shrink: 0;
+  }
+
+  .dw-mcp-status-dot.is-active {
+    background: var(--state-ready);
+  }
+
+  .dw-mcp-error-text {
+    margin: 0;
+    color: var(--state-error);
+    font-size: 11.5px;
+  }
 }

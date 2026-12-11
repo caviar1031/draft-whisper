@@ -1,6 +1,6 @@
-pub(crate) mod custom;
-pub(crate) mod fish_audio;
-pub(crate) mod mimo;
+pub mod custom;
+pub mod fish_audio;
+pub mod mimo;
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -8,11 +8,10 @@ use std::time::Duration;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::Value;
 
-use crate::audio::validation;
-use crate::tts::types::{ProviderId, TtsParams};
+use crate::audio;
+use crate::models::{ProviderId, TtsParams};
 
-/// 全局共享的 HTTP Client（复用连接池 + 超时配置）。
-pub(crate) fn http_client() -> &'static reqwest::Client {
+pub fn http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -23,7 +22,7 @@ pub(crate) fn http_client() -> &'static reqwest::Client {
     })
 }
 
-pub(crate) fn build_speech_body(
+pub fn build_speech_body(
     params: &TtsParams,
     text: &str,
     voice_audio_data_uri: Option<&str>,
@@ -35,8 +34,7 @@ pub(crate) fn build_speech_body(
     }
 }
 
-/// Dispatch a provider-specific TTS request and return validated audio bytes.
-pub(crate) async fn request_speech(
+pub async fn request_speech(
     params: &TtsParams,
     text: &str,
     voice_audio_data_uri: Option<&str>,
@@ -91,9 +89,8 @@ pub(crate) async fn request_speech(
             .bytes()
             .await
             .map(|bytes| bytes.to_vec())
-            .map_err(|e| format!("Failed to read audio response: {e}"));
-        let bytes = bytes?;
-        validation::validate_raw_audio_response(
+            .map_err(|e| format!("Failed to read audio response: {e}"))?;
+        audio::validate_raw_audio_response(
             params.audio_format.as_str(),
             content_type.as_deref(),
             &bytes,
@@ -118,6 +115,6 @@ pub(crate) async fn request_speech(
     let bytes = STANDARD
         .decode(audio_data)
         .map_err(|e| format!("base64 decode failed: {e}"))?;
-    validation::validate_generated_audio(params.audio_format.as_str(), &bytes)?;
+    audio::validate_generated_audio(params.audio_format.as_str(), &bytes)?;
     Ok(bytes)
 }

@@ -1,5 +1,6 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
+import { isTauriRuntime, saveCoreSettings } from "@/services/core"
 import { deleteApiKey, loadApiKey, migrateLegacyApiKey, saveApiKey } from "@/services/credentials"
 import type { ApiConfig } from "@/types/api-config"
 import type { LanguagePreference, Settings, ThemePreference } from "@/types/settings"
@@ -23,6 +24,25 @@ interface SettingsState extends Settings {
   deleteApiConfig: (configId: string) => Promise<string | null>
   setDefaultApiConfig: (configId: string) => void
   loadAllApiKeys: () => Promise<void>
+  hydrateFromCore: (settings: Settings) => void
+}
+
+function extractSettings(state: Settings): Settings {
+  return {
+    language: state.language,
+    theme: state.theme,
+    concurrency: state.concurrency,
+    project: state.project,
+    apiConfigs: state.apiConfigs,
+    defaultApiConfigId: state.defaultApiConfigId,
+  }
+}
+
+function syncSettingsToCore(state: Settings): void {
+  if (!isTauriRuntime()) return
+  void saveCoreSettings(extractSettings(state)).catch((error) => {
+    console.error("Failed to sync settings to dw-core:", error)
+  })
 }
 
 function nextDefault(configs: ApiConfig[]): string | null {
@@ -39,10 +59,22 @@ export const useSettingsStore = create<SettingsState>()(
       apiKeysLoaded: false,
       apiKeyErrors: {},
 
-      setLanguage: (language) => set({ language }),
-      setTheme: (theme) => set({ theme }),
-      setConcurrency: (concurrency) => set({ concurrency: normalizeConcurrency(concurrency) }),
-      setProject: (project) => set({ project }),
+      setLanguage: (language) => {
+        set({ language })
+        syncSettingsToCore(get())
+      },
+      setTheme: (theme) => {
+        set({ theme })
+        syncSettingsToCore(get())
+      },
+      setConcurrency: (concurrency) => {
+        set({ concurrency: normalizeConcurrency(concurrency) })
+        syncSettingsToCore(get())
+      },
+      setProject: (project) => {
+        set({ project })
+        syncSettingsToCore(get())
+      },
 
       saveApiConfig: async (config, apiKey) => {
         const existing = get().apiConfigs.find((item) => item.id === config.id)
@@ -75,6 +107,7 @@ export const useSettingsStore = create<SettingsState>()(
             defaultApiConfigId: state.defaultApiConfigId ?? config.id,
           }
         })
+        syncSettingsToCore(get())
       },
 
       deleteApiConfig: async (configId) => {
@@ -90,13 +123,26 @@ export const useSettingsStore = create<SettingsState>()(
           const { [configId]: _removedError, ...apiKeyErrors } = state.apiKeyErrors
           return { apiConfigs, defaultApiConfigId: replacement, apiKeys, apiKeyErrors }
         })
+        syncSettingsToCore(get())
         return replacement
       },
 
       setDefaultApiConfig: (configId) => {
         if (get().apiConfigs.some((config) => config.id === configId)) {
           set({ defaultApiConfigId: configId })
+          syncSettingsToCore(get())
         }
+      },
+
+      hydrateFromCore: (settings) => {
+        set({
+          language: settings.language,
+          theme: settings.theme,
+          concurrency: normalizeConcurrency(settings.concurrency),
+          project: settings.project,
+          apiConfigs: settings.apiConfigs,
+          defaultApiConfigId: settings.defaultApiConfigId,
+        })
       },
 
       loadAllApiKeys: async () => {

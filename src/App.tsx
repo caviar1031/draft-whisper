@@ -1,6 +1,5 @@
-import { getCurrentWindow } from "@tauri-apps/api/window"
 import { RefreshCw, TriangleAlert, X } from "lucide-react"
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { EmptyState } from "@/components/dw/empty-state"
 import { type CardView, SentenceCard } from "@/components/dw/sentence-card"
@@ -9,23 +8,18 @@ import { Toolbar, type ToolbarAction } from "@/components/dw/toolbar"
 import { StatusBar, WindowShell } from "@/components/dw/window-shell"
 import { useAppKeyboardShortcuts } from "@/hooks/use-app-keyboard-shortcuts"
 import { useAudioPlayback } from "@/hooks/use-audio-playback"
+import { useCoreSync } from "@/hooks/use-core-sync"
+import { useProjectActions } from "@/hooks/use-project-actions"
 import { useTtsGeneration } from "@/hooks/use-tts-generation"
-import i18n from "@/i18n"
-import { readAudioAsUrl } from "@/services/audio"
-import { createProject, deleteProject, listProjects } from "@/services/projects"
-import { deleteStoredProject, flushCurrentProject, useProjectStore } from "@/stores/project-store"
+import { useWindowLifecycle } from "@/hooks/use-window-lifecycle"
+import { useProjectStore } from "@/stores/project-store"
 import { useSettingsStore } from "@/stores/settings-store"
 import { useVoiceDesignStore } from "@/stores/voice-design-store"
 import { useVoiceSampleStore } from "@/stores/voice-sample-store"
 import type { SentenceStatus } from "@/types/sentence"
 import { isDirectorModeAvailable, resolveSentenceEditTarget } from "@/utils/director-mode"
-import { generateSentenceId } from "@/utils/id"
-import { parseScriptLines } from "@/utils/script-lines"
-import { resolveLanguage } from "@/utils/settings-validation"
-import { registerTauriListener } from "@/utils/tauri-listener"
-import { applyTheme, getThemeMediaQuery } from "@/utils/theme"
+import { resolveEffectiveProjectVoice } from "@/utils/resolved-project-voice"
 import { getTtsConfigurationError } from "@/utils/tts-config"
-import { resolveProjectVoiceResources } from "@/utils/voice-resources"
 
 const SettingsPage = lazy(() =>
   import("@/components/dw/settings-page").then((module) => ({ default: module.SettingsPage })),
@@ -44,26 +38,13 @@ type Phase = "empty" | "imported" | "generating" | "complete"
 function App() {
   const { t } = useTranslation()
   const sentences = useProjectStore((s) => s.sentences)
-  const setSentences = useProjectStore((s) => s.setSentences)
   const updateSentence = useProjectStore((s) => s.updateSentence)
   const switchAudioVersion = useProjectStore((s) => s.switchAudioVersion)
   const loadProject = useProjectStore((s) => s.loadProject)
-
   const projectMode = useProjectStore((s) => s.mode)
   const projectOutputFormat = useProjectStore((s) => s.outputFormat)
   const projectApiConfigId = useProjectStore((s) => s.apiConfigId)
-  const projectVoice = useProjectStore((s) => s.voiceConfigs.basic.voice)
-  const projectVoiceDesignId = useProjectStore((s) => s.voiceConfigs["voice-design"].presetId)
-  const projectVoiceDesignPrompt = useProjectStore((s) => s.voiceConfigs["voice-design"].prompt)
-  const projectVoiceCloneSampleId = useProjectStore((s) => s.voiceConfigs["voice-clone"].sampleId)
-  const projectVoiceClonePath = useProjectStore((s) => s.voiceConfigs["voice-clone"].samplePath)
-  const projectPerformancePrompt = useProjectStore((s) =>
-    s.mode === "basic"
-      ? s.voiceConfigs.basic.performancePrompt
-      : s.mode === "voice-clone"
-        ? s.voiceConfigs["voice-clone"].performancePrompt
-        : "",
-  )
+  const voiceConfigs = useProjectStore((s) => s.voiceConfigs)
   const setProjectMode = useProjectStore((s) => s.setMode)
   const setProjectOutputFormat = useProjectStore((s) => s.setOutputFormat)
   const setProjectApiConfigId = useProjectStore((s) => s.setApiConfigId)
@@ -75,7 +56,6 @@ function App() {
   const setProjectPerformancePrompt = useProjectStore((s) => s.setPerformancePrompt)
 
   const project = useSettingsStore((s) => s.project)
-  const setProject = useSettingsStore((s) => s.setProject)
   const apiConfigs = useSettingsStore((s) => s.apiConfigs)
   const apiKeys = useSettingsStore((s) => s.apiKeys)
   const language = useSettingsStore((s) => s.language)
@@ -83,49 +63,18 @@ function App() {
   const defaultApiConfigId = useSettingsStore((s) => s.defaultApiConfigId)
   const voiceDesigns = useVoiceDesignStore((s) => s.designs)
   const voiceSamples = useVoiceSampleStore((s) => s.samples)
-  const effectiveVoiceResources = resolveProjectVoiceResources(
-    {
-      voiceDesignId: projectVoiceDesignId,
-      voiceDesignPrompt: projectVoiceDesignPrompt,
-      voiceCloneSampleId: projectVoiceCloneSampleId,
-      voiceClonePath: projectVoiceClonePath,
-    },
+
+  const effectiveVoice = resolveEffectiveProjectVoice(
+    { mode: projectMode, voiceConfigs },
     voiceDesigns,
     voiceSamples,
   )
-  const effectiveVoiceDesignPrompt = effectiveVoiceResources.voiceDesignPrompt
-  const effectiveVoiceClonePath = effectiveVoiceResources.voiceClonePath
   const selectedApiConfig = apiConfigs.find((config) => config.id === projectApiConfigId)
   const directorModeAvailable = isDirectorModeAvailable(
     selectedApiConfig?.provider,
     projectMode,
-    projectVoice,
+    effectiveVoice.voice,
   )
-
-  useEffect(() => {
-    void i18n.changeLanguage(resolveLanguage(language))
-  }, [language])
-
-  useEffect(() => {
-    applyTheme(theme)
-    if (theme !== "system") return
-
-    const mediaQuery = getThemeMediaQuery()
-    if (!mediaQuery) return
-
-    const handleSystemThemeChange = () => applyTheme("system")
-    if (typeof mediaQuery.addEventListener === "function") {
-      mediaQuery.addEventListener("change", handleSystemThemeChange)
-      return () => mediaQuery.removeEventListener("change", handleSystemThemeChange)
-    }
-
-    mediaQuery.addListener(handleSystemThemeChange)
-    return () => mediaQuery.removeListener(handleSystemThemeChange)
-  }, [theme])
-
-  useEffect(() => {
-    if (!projectApiConfigId && defaultApiConfigId) setProjectApiConfigId(defaultApiConfigId)
-  }, [defaultApiConfigId, projectApiConfigId, setProjectApiConfigId])
 
   const { playingId, playbackError, handlePlay, handlePause, clearPlaybackError } =
     useAudioPlayback()
@@ -136,140 +85,60 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [projectConfigOpen, setProjectConfigOpen] = useState(false)
   const [directorMode, setDirectorMode] = useState(false)
-  const [alwaysOnTop, setAlwaysOnTop] = useState(false)
-  const [projects, setProjects] = useState<string[]>([])
-  const [projectError, setProjectError] = useState<string | null>(null)
-  const closingRef = useRef(false)
 
   const effectiveDirectorMode = directorMode && directorModeAvailable
+
+  useEffect(() => {
+    if (!projectApiConfigId && defaultApiConfigId) setProjectApiConfigId(defaultApiConfigId)
+  }, [defaultApiConfigId, projectApiConfigId, setProjectApiConfigId])
 
   useEffect(() => {
     if (!directorModeAvailable) setDirectorMode(false)
   }, [directorModeAvailable])
 
-  // 启动时加载上次选中的项目的句子
   useEffect(() => {
     const savedProject = useSettingsStore.getState().project
     loadProject(savedProject)
   }, [loadProject])
 
-  // 窗口关闭前立即保存项目数据（绕过 debounce）
-  useEffect(() => {
-    const win = getCurrentWindow()
-    return registerTauriListener(() =>
-      win.onCloseRequested(async (event) => {
-        event.preventDefault()
-        if (closingRef.current) return
-        closingRef.current = true
-        try {
-          flushCurrentProject()
-        } finally {
-          try {
-            await win.hide()
-          } finally {
-            closingRef.current = false
-          }
-        }
-      }),
-    )
+  const { alwaysOnTop, handleToggleAlwaysOnTop } = useWindowLifecycle({
+    language,
+    theme,
+    project,
+    sentences,
+  })
+
+  const handleScriptSaved = useCallback(() => {
+    setScriptEditorOpen(false)
+    setEditingId(null)
   }, [])
 
-  // 预缓存已有音频的 Blob URL（启动/切换项目时），确保点击播放时瞬间返回，
-  // 避免 async IPC 打断用户手势链导致 WKWebView autoplay 策略阻止播放。
-  const preloadedPathsRef = useRef(new Set<string>())
-  const preloadedProjectRef = useRef<string | null>(project)
-  useEffect(() => {
-    if (preloadedProjectRef.current !== project) {
-      preloadedPathsRef.current.clear()
-      preloadedProjectRef.current = project
-    }
-    for (const s of sentences) {
-      if (s.audioPath && !preloadedPathsRef.current.has(s.audioPath)) {
-        preloadedPathsRef.current.add(s.audioPath)
-        readAudioAsUrl(s.audioPath).catch(() => {})
-      }
-    }
-  }, [project, sentences])
+  const {
+    projects,
+    projectError,
+    fetchProjects,
+    handleSelectProject,
+    handleCreateProject,
+    handleDeleteProject,
+    handleSaveScript,
+  } = useProjectActions({
+    cancelGeneration,
+    handlePause,
+    runGeneration,
+    onScriptSaved: handleScriptSaved,
+  })
 
-  // 获取项目列表
-  const fetchProjects = useCallback(async () => {
-    try {
-      const projectList = await listProjects()
-      setProjects(projectList)
-      setProjectError(null)
-    } catch (error) {
-      console.error("Failed to fetch projects:", error)
-      setProjectError(error instanceof Error ? error.message : String(error))
-    }
-  }, [])
+  useCoreSync(fetchProjects)
 
-  // 打开项目配置卡片
   const handleOpenProjectConfig = useCallback(() => {
     void fetchProjects()
     setProjectConfigOpen(true)
   }, [fetchProjects])
 
-  // 关闭项目配置卡片
   const handleCloseProjectConfig = useCallback(() => {
     setProjectConfigOpen(false)
   }, [])
 
-  // 选择项目：保存当前 → 加载目标 → 更新 settings
-  const handleSelectProject = useCallback(
-    (selectedProject: string | null) => {
-      cancelGeneration()
-      handlePause()
-      loadProject(selectedProject)
-      setProject(selectedProject)
-    },
-    [cancelGeneration, handlePause, loadProject, setProject],
-  )
-
-  // 创建项目
-  const handleCreateProject = useCallback(
-    async (name: string) => {
-      try {
-        const updatedProjects = await createProject(name)
-        setProjects(updatedProjects)
-        cancelGeneration()
-        handlePause()
-        loadProject(name)
-        setProject(name)
-        setProjectError(null)
-      } catch (error) {
-        console.error("Failed to create project:", error)
-        setProjectError(error instanceof Error ? error.message : String(error))
-        throw error
-      }
-    },
-    [cancelGeneration, handlePause, loadProject, setProject],
-  )
-
-  const handleDeleteProject = useCallback(
-    async (name: string) => {
-      try {
-        if (project === name) {
-          cancelGeneration()
-          handlePause()
-        }
-        const updatedProjects = await deleteProject(name)
-        setProjects(updatedProjects)
-        if (project === name) {
-          loadProject(null)
-          setProject(null)
-        }
-        deleteStoredProject(name)
-        setProjectError(null)
-      } catch (error) {
-        console.error("Failed to delete project:", error)
-        setProjectError(error instanceof Error ? error.message : String(error))
-        throw error
-      }
-    },
-    [cancelGeneration, handlePause, loadProject, project, setProject],
-  )
-
-  // 由句子状态派生的高层阶段
   const phase: Phase =
     sentences.length === 0
       ? "empty"
@@ -285,16 +154,15 @@ function App() {
       apiConfigId: projectApiConfigId,
       mode: projectMode,
       outputFormat: projectOutputFormat,
-      voice: projectVoice,
-      voiceDesignPrompt: effectiveVoiceDesignPrompt,
-      voiceClonePath: effectiveVoiceClonePath,
+      voice: effectiveVoice.voice,
+      voiceDesignPrompt: effectiveVoice.voiceDesignPrompt,
+      voiceClonePath: effectiveVoice.voiceClonePath,
     },
     apiConfigs,
     apiKeys,
   )
   const localizedTtsConfigurationError = ttsConfigurationError ? t(ttsConfigurationError) : null
 
-  // --- Script Editor ---
   const handleOpenScriptEditor = useCallback(() => {
     setScriptEditorOpen(true)
   }, [])
@@ -303,64 +171,7 @@ function App() {
     setSettingsOpen((current) => !current)
   }, [])
 
-  const handleSaveScript = useCallback(
-    (text: string) => {
-      setScriptEditorOpen(false)
-      cancelGeneration()
-      handlePause()
-      setEditingId(null)
-
-      const lines = parseScriptLines(text)
-      if (sentences.length === 0) {
-        // No existing content: create all sentences from non-empty lines.
-        const newSentences = lines.map((t, i) => ({
-          id: generateSentenceId(i, t),
-          text: t,
-          styleInstruction: "",
-          status: "pending" as SentenceStatus,
-          audioPath: null,
-          audioHistory: [],
-          duration: null,
-        }))
-        setSentences(newSentences)
-        void runGeneration(newSentences.map((s) => s.id))
-      } else {
-        // Existing content: compare lines by position and regenerate changed sentences.
-        const newSentences = lines.map((t, i) => {
-          const old = sentences[i]
-          if (old && old.text === t) return old
-          if (old) {
-            return {
-              ...old,
-              text: t,
-              status: "pending" as SentenceStatus,
-              errorMessage: undefined,
-              duration: null,
-            }
-          }
-          return {
-            id: generateSentenceId(i, t),
-            text: t,
-            styleInstruction: "",
-            status: "pending" as SentenceStatus,
-            audioPath: null,
-            audioHistory: [],
-            duration: null,
-          }
-        })
-        setSentences(newSentences)
-        const pendingIds = newSentences.filter((s) => s.status === "pending").map((s) => s.id)
-        if (pendingIds.length > 0) void runGeneration(pendingIds)
-      }
-    },
-    [cancelGeneration, sentences, setSentences, runGeneration, handlePause],
-  )
-
   const handleGenerateAll = useCallback(() => {
-    generateAll(sentences.map((s) => s.id))
-  }, [sentences, generateAll])
-
-  const handleRegenerateAll = useCallback(() => {
     generateAll(sentences.map((s) => s.id))
   }, [sentences, generateAll])
 
@@ -375,7 +186,6 @@ function App() {
     [runGeneration],
   )
 
-  // --- 音频版本切换 ---
   const handleSwitchVersion = useCallback(
     (id: string, historyIndex: number) => {
       handlePause()
@@ -384,7 +194,6 @@ function App() {
     [handlePause, switchAudioVersion],
   )
 
-  // --- 编辑 ---
   const handleEditCard = useCallback((id: string) => {
     setEditingId(id)
   }, [])
@@ -404,7 +213,6 @@ function App() {
         duration: null,
       })
       setEditingId(null)
-      // 编辑后自动触发重新生成
       void runGeneration([id])
     },
     [updateSentence, runGeneration],
@@ -413,18 +221,6 @@ function App() {
   const handleCancelEdit = useCallback(() => {
     setEditingId(null)
   }, [])
-
-  // --- AlwaysOnTop ---
-  const handleToggleAlwaysOnTop = useCallback(async () => {
-    const newValue = !alwaysOnTop
-    setAlwaysOnTop(newValue)
-    try {
-      const win = getCurrentWindow()
-      await win.setAlwaysOnTop(newValue)
-    } catch {
-      // web dev 模式下忽略
-    }
-  }, [alwaysOnTop])
 
   useAppKeyboardShortcuts({
     settingsOpen,
@@ -438,7 +234,6 @@ function App() {
     onEdit: handleEditCard,
   })
 
-  // --- 工具栏 ---
   const toolbarAction: ToolbarAction =
     phase === "complete"
       ? {
@@ -454,11 +249,11 @@ function App() {
         }
 
   const handleToolbarAction = useCallback(() => {
-    if (toolbarAction.kind === "generate") handleGenerateAll()
-    else if (toolbarAction.kind === "regenerate-all") handleRegenerateAll()
-  }, [toolbarAction, handleGenerateAll, handleRegenerateAll])
+    if (toolbarAction.kind === "generate" || toolbarAction.kind === "regenerate-all") {
+      handleGenerateAll()
+    }
+  }, [toolbarAction, handleGenerateAll])
 
-  // --- 卡片视图 ---
   const cardView = useCallback(
     (sentenceId: string, status: SentenceStatus): CardView => {
       if (editingId === sentenceId) return "editing"
@@ -471,11 +266,11 @@ function App() {
     [editingId, playingId],
   )
 
-  // --- 状态栏 ---
   const statusBar = (() => {
     const count = sentences.length
-    if (phase === "empty") return { statusText: t("app.ready"), statusTone: "default" as const }
-    if (phase === "imported") return { statusText: t("app.ready"), statusTone: "default" as const }
+    if (phase === "empty" || phase === "imported") {
+      return { statusText: t("app.ready"), statusTone: "default" as const }
+    }
     if (phase === "generating") {
       const done = sentences.filter((s) => s.status === "completed" || s.status === "failed").length
       const active = sentences.filter((s) => s.status === "generating").length
@@ -484,13 +279,15 @@ function App() {
         statusTone: "generating" as const,
       }
     }
-    if (editingId !== null)
+    if (editingId !== null) {
       return { statusText: t("app.pendingEdit"), statusTone: "pending" as const }
-    if (failedCount > 0)
+    }
+    if (failedCount > 0) {
       return {
         statusText: t("app.failedStatus", { count: failedCount, completed: count - failedCount }),
         statusTone: "error" as const,
       }
+    }
     return { statusText: t("app.allReady"), statusTone: "ready" as const }
   })()
 
@@ -623,14 +420,14 @@ function App() {
             outputFormat={projectOutputFormat}
             apiConfigId={projectApiConfigId}
             apiConfigs={apiConfigs}
-            voice={projectVoice}
-            voiceDesignId={projectVoiceDesignId}
+            voice={effectiveVoice.voice}
+            voiceDesignId={voiceConfigs["voice-design"].presetId}
             voiceDesigns={voiceDesigns}
-            voiceDesignPrompt={effectiveVoiceDesignPrompt}
-            voiceCloneSampleId={projectVoiceCloneSampleId}
+            voiceDesignPrompt={effectiveVoice.voiceDesignPrompt}
+            voiceCloneSampleId={voiceConfigs["voice-clone"].sampleId}
             voiceSamples={voiceSamples}
-            voiceClonePath={effectiveVoiceClonePath}
-            performancePrompt={projectPerformancePrompt}
+            voiceClonePath={effectiveVoice.voiceClonePath}
+            performancePrompt={effectiveVoice.performancePrompt}
             onSave={handleSaveScript}
             onClose={() => setScriptEditorOpen(false)}
             onModeChange={setProjectMode}

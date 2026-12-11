@@ -22,6 +22,7 @@ import type { ProviderId } from "@/types/tts"
 import { createApiConfig, PROVIDERS, TTS_MODES } from "@/utils/provider-catalog"
 import { MAX_CONCURRENCY, MIN_CONCURRENCY, resolveLanguage } from "@/utils/settings-validation"
 import { ApiConfigEditor } from "./api-config-editor"
+import { McpIntegrationSection } from "./mcp-integration-section"
 import { VoiceLibrarySection } from "./voice-library-section"
 
 interface EditorState {
@@ -152,6 +153,8 @@ export function SettingsPage() {
         </SettingsSection>
 
         <VoiceLibrarySection />
+
+        <McpIntegrationSection />
 
         <section className="dw-settings-section" aria-labelledby="models-api-title">
           <div className="dw-settings-section-heading dw-models-section-heading">

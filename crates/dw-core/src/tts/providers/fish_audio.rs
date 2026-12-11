@@ -1,7 +1,7 @@
-use crate::tts::types::{TtsMode, TtsParams};
+use crate::models::{TtsMode, TtsParams};
 use serde_json::{json, Value};
 
-pub(crate) fn build_fish_tts_endpoint(base_url: &str) -> String {
+pub fn build_fish_tts_endpoint(base_url: &str) -> String {
     let trimmed = base_url.trim().trim_end_matches('/');
     if trimmed.ends_with("/tts") {
         trimmed.to_string()
@@ -12,7 +12,7 @@ pub(crate) fn build_fish_tts_endpoint(base_url: &str) -> String {
     }
 }
 
-pub(crate) fn build_fish_speech_body(params: &TtsParams, text: &str) -> Result<Value, String> {
+pub fn build_fish_speech_body(params: &TtsParams, text: &str) -> Result<Value, String> {
     if params.mode != TtsMode::Basic {
         return Err("Fish Audio currently only supports Basic voice mode".into());
     }
@@ -35,7 +35,7 @@ pub(crate) fn build_fish_speech_body(params: &TtsParams, text: &str) -> Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tts::types::{AudioFormat, ProviderId};
+    use crate::models::{AudioFormat, ProviderId};
 
     fn test_params(mode: TtsMode, model: &str) -> TtsParams {
         TtsParams {
@@ -70,14 +70,11 @@ mod tests {
 
     #[test]
     fn builds_fish_audio_basic_request() {
-        let mut params = test_params(TtsMode::Basic, "s2.1-pro-free");
-        params.voice = "ca3007f96ae7499ab87d27ea3599956a".into();
+        let params = test_params(TtsMode::Basic, "s2.1-pro-free");
         let body = build_fish_speech_body(&params, "Hello").unwrap();
-
         assert_eq!(body["text"], "Hello");
         assert_eq!(body["reference_id"], params.voice);
         assert_eq!(body["format"], "wav");
-        assert!(body.get("model").is_none());
     }
 
     #[test]

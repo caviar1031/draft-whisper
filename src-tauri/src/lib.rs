@@ -1,11 +1,14 @@
-mod audio;
-mod credentials;
+mod commands;
+mod mcp_install;
 mod native_file;
-mod projects;
-mod tts;
 
-#[cfg(any(target_os = "macos", debug_assertions))]
-use tauri::Manager;
+use std::sync::{Arc, Mutex};
+
+use dw_core::{start_sync_server, DraftWhisperEngine, StoragePaths};
+use dw_mcp::{start_http_mcp_server, McpServer};
+use tauri::{Emitter, Manager};
+
+use crate::commands::AppState;
 
 #[cfg(target_os = "macos")]
 use objc2_app_kit::NSWindow;
@@ -17,11 +20,58 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|_app| {
+        .setup(|app| {
+            // Initialize shared core engine with Tauri-resolved directories.
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| format!("Failed to resolve app_data_dir: {e}"))?;
+            let cache_dir = app.path().app_cache_dir().ok();
+            let paths = StoragePaths::from_tauri_dirs(data_dir, cache_dir);
+            let app_handle_for_engine = app.handle().clone();
+            let engine = DraftWhisperEngine::new(paths).with_event_hook(move |event| {
+                let _ = app_handle_for_engine.emit("dw:core-event", &event);
+            });
+
+            // Start local live-sync server (for external stdio `draft-whisper-mcp`)
+            // and embedded Streamable HTTP MCP server (`http://127.0.0.1:19879/mcp`).
+            let app_handle = app.handle().clone();
+            let store_for_sync = engine.store().clone();
+            let engine_for_http = engine.clone();
+            let (sync_handle, http_mcp_handle) = tauri::async_runtime::block_on(async move {
+                let sync = match start_sync_server(store_for_sync, move |event| {
+                    let _ = app_handle.emit("dw:core-event", &event);
+                })
+                .await
+                {
+                    Ok(handle) => Some(handle),
+                    Err(err) => {
+                        log::warn!("Failed to start local live-sync server: {err}");
+                        None
+                    }
+                };
+                let http_mcp = match start_http_mcp_server(Arc::new(McpServer::new(engine_for_http))).await {
+                    Ok(handle) => {
+                        log::info!("Embedded HTTP MCP server listening at {}", handle.url);
+                        Some(handle)
+                    }
+                    Err(err) => {
+                        log::warn!("Failed to start embedded HTTP MCP server: {err}");
+                        None
+                    }
+                };
+                (sync, http_mcp)
+            });
+
+            app.manage(AppState {
+                engine,
+                sync_handle: Mutex::new(sync_handle),
+                http_mcp_handle: Mutex::new(http_mcp_handle),
+            });
+
             // ===== macOS 动态毛玻璃 (Vibrancy) =====
-            // UnderWindowBackground: 透出桌面壁纸 + 后台窗口，最接近 Liquid Glass 质感
             #[cfg(target_os = "macos")]
-            if let Some(window) = _app.get_webview_window("main") {
+            if let Some(window) = app.get_webview_window("main") {
                 apply_vibrancy(
                     &window,
                     NSVisualEffectMaterial::UnderWindowBackground,
@@ -30,13 +80,6 @@ pub fn run() {
                 )
                 .expect("apply_vibrancy 仅支持 macOS");
 
-                // ===== macOS Traffic Light 按钮居中 =====
-                // titleBarStyle=Overlay 下标题栏叠在 webview 之上。
-                // 设置 titlebarAppearsTransparent 让标题栏透明，
-                // traffic light 按钮保持在标准标题栏容器中（不移动到 contentView），
-                // 窗口缩放时由 NSWindow 自动管理按钮位置。
-                //
-                // 直接复用 Tauri 暴露的 NSWindow 指针，避免旧版 `objc` 宏的 cfg 警告。
                 let ns_window_ptr = window
                     .ns_window()
                     .expect("Failed to get NSWindow pointer for setup");
@@ -53,49 +96,68 @@ pub fn run() {
 
             #[cfg(debug_assertions)]
             {
-                _app.handle().plugin(
+                app.handle().plugin(
                     tauri_plugin_log::Builder::default()
                         .level(log::LevelFilter::Info)
                         .build(),
                 )?;
-                // dev 模式自动打开 DevTools，方便 console 调试 invoke
-                if let Some(window) = _app.get_webview_window("main") {
+                if let Some(window) = app.get_webview_window("main") {
                     window.open_devtools();
                 }
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            tts::tts_generate,
-            tts::tts_preview_voice_clone,
-            tts::tts_preview_voice,
-            tts::tts_test,
-            audio::tts_read_audio,
-            audio::tts_delete_audio_files,
+            commands::tts_generate,
+            commands::tts_preview_voice_clone,
+            commands::tts_preview_voice,
+            commands::tts_test,
+            commands::tts_read_audio,
+            commands::tts_delete_audio_files,
             native_file::tts_copy_to_clipboard,
             native_file::tts_show_in_finder,
             native_file::tts_drag_file,
-            projects::tts_list_projects,
-            projects::tts_create_project,
-            projects::tts_delete_project,
-            audio::save_voice_sample,
-            audio::delete_voice_sample,
-            credentials::save_api_key,
-            credentials::load_api_key,
-            credentials::delete_api_key,
-            credentials::migrate_legacy_api_key,
+            commands::tts_list_projects,
+            commands::tts_create_project,
+            commands::tts_delete_project,
+            commands::save_voice_sample,
+            commands::delete_voice_sample,
+            commands::save_api_key,
+            commands::load_api_key,
+            commands::delete_api_key,
+            commands::migrate_legacy_api_key,
+            commands::dw_get_settings,
+            commands::dw_save_settings,
+            commands::dw_get_project,
+            commands::dw_save_project,
+            commands::dw_list_voice_designs,
+            commands::dw_save_voice_designs,
+            commands::dw_list_voice_samples,
+            commands::dw_save_voice_samples,
+            commands::dw_migrate_legacy_storage,
+            commands::dw_get_mcp_info,
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
 
-    app.run(|_app_handle, _event| {
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                if let Ok(mut guard) = state.sync_handle.lock() {
+                    let _ = guard.take();
+                }
+                if let Ok(mut guard) = state.http_mcp_handle.lock() {
+                    let _ = guard.take();
+                }
+            }
+        }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen {
             has_visible_windows: false,
             ..
-        } = _event
+        } = event
         {
-            if let Some(window) = _app_handle.get_webview_window("main") {
+            if let Some(window) = app_handle.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.set_focus();
             }

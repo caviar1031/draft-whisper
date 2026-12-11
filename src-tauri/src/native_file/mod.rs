@@ -4,9 +4,9 @@ pub(crate) mod macos;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
 
-use tauri::AppHandle;
+use tauri::State;
 
-use crate::audio::storage::is_in_audio_dir;
+use crate::commands::AppState;
 
 /// 将音频文件复制到系统剪贴板（文件引用，非文本）。
 ///
@@ -15,9 +15,9 @@ use crate::audio::storage::is_in_audio_dir;
 pub fn tts_copy_to_clipboard(
     path: String,
     _window: tauri::Window,
-    app: AppHandle,
+    state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let safe_path = is_in_audio_dir(&app, &path)?;
+    let safe_path = state.engine.paths().is_in_audio_dir(&path)?;
 
     #[cfg(target_os = "macos")]
     {
@@ -43,8 +43,8 @@ pub fn tts_copy_to_clipboard(
 ///
 /// macOS 使用 `open -R <path>`，Windows 使用 Explorer 的 `/select,` 参数。
 #[tauri::command]
-pub fn tts_show_in_finder(path: String, app: AppHandle) -> Result<(), String> {
-    let safe_path = is_in_audio_dir(&app, &path)?;
+pub fn tts_show_in_finder(path: String, state: State<'_, AppState>) -> Result<(), String> {
+    let safe_path = state.engine.paths().is_in_audio_dir(&path)?;
 
     #[cfg(target_os = "macos")]
     {
@@ -65,8 +65,12 @@ pub fn tts_show_in_finder(path: String, app: AppHandle) -> Result<(), String> {
 
 /// 发起平台原生文件拖拽，将音频文件拖入剪映/Premiere 等剪辑软件。
 #[tauri::command]
-pub fn tts_drag_file(path: String, window: tauri::Window, app: AppHandle) -> Result<(), String> {
-    let safe_path = is_in_audio_dir(&app, &path)?;
+pub fn tts_drag_file(
+    path: String,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let safe_path = state.engine.paths().is_in_audio_dir(&path)?;
 
     #[cfg(target_os = "macos")]
     {

@@ -26,6 +26,7 @@ dist-ssr
 coverage
 
 # Rust
+target/
 src-tauri/target
 
 # Tauri auto-generated

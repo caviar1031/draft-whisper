@@ -7,7 +7,7 @@ import * as ast from "@babel/types"
 
 const projectRoot = path.resolve(import.meta.dirname, "..")
 const sourceRoot = path.join(projectRoot, "src")
-const i18nPath = path.join(sourceRoot, "i18n.ts")
+const localesRoot = path.join(sourceRoot, "locales")
 
 function parseSource(filePath: string): ast.File {
   return parse(fs.readFileSync(filePath, "utf8"), {
@@ -29,49 +29,15 @@ function unwrap(node: ast.Node | null | undefined): ast.Node | undefined {
   return current
 }
 
-function getPropertyName(node: ast.ObjectProperty): string | null {
-  if (node.computed) return null
-  if (ast.isIdentifier(node.key)) return node.key.name
-  if (ast.isStringLiteral(node.key) || ast.isNumericLiteral(node.key)) return String(node.key.value)
-  return null
-}
-
-function getObjectProperty(object: ast.Node | undefined, name: string): ast.Node | undefined {
-  const unwrapped = unwrap(object)
-  if (!ast.isObjectExpression(unwrapped)) return undefined
-  for (const property of unwrapped.properties) {
-    if (ast.isObjectProperty(property) && getPropertyName(property) === name) {
-      return unwrap(property.value)
-    }
-  }
-  return undefined
-}
-
-function getResourceObject(sourceFile: ast.File): ast.Node | undefined {
-  let resourceObject: ast.Node | undefined
-  ast.traverseFast(sourceFile, (node) => {
-    if (ast.isVariableDeclarator(node) && ast.isIdentifier(node.id, { name: "resources" })) {
-      resourceObject = unwrap(node.init)
-    }
-  })
-  return resourceObject
-}
-
-function flattenObjectKeys(
-  object: ast.Node | undefined,
-  prefix = "",
-  keys = new Set<string>(),
-): Set<string> {
-  const unwrapped = unwrap(object)
-  if (!ast.isObjectExpression(unwrapped)) return keys
-  for (const property of unwrapped.properties) {
-    if (!ast.isObjectProperty(property)) continue
-    const name = getPropertyName(property)
-    if (name === null) continue
+function flattenJsonKeys(value: unknown, prefix = "", keys = new Set<string>()): Set<string> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return keys
+  for (const [name, child] of Object.entries(value)) {
     const key = prefix ? `${prefix}.${name}` : name
-    const value = unwrap(property.value)
-    if (ast.isObjectExpression(value)) flattenObjectKeys(value, key, keys)
-    else keys.add(key)
+    if (typeof child === "object" && child !== null && !Array.isArray(child)) {
+      flattenJsonKeys(child, key, keys)
+    } else {
+      keys.add(key)
+    }
   }
   return keys
 }
@@ -116,15 +82,13 @@ function collectStaticTranslationKeys(): Set<string> {
 }
 
 test("all static translation calls exist in both locales", () => {
-  const resources = getResourceObject(parseSource(i18nPath))
-  assert.ok(resources, "Translation resources must be found")
   const usedKeys = collectStaticTranslationKeys()
   assert.ok(usedKeys.size > 0, "Translation calls must be found")
   const missing: string[] = []
   for (const locale of ["zh-CN", "en"]) {
-    const keys = flattenObjectKeys(
-      getObjectProperty(getObjectProperty(resources, locale), "translation"),
-    )
+    const localePath = path.join(localesRoot, `${locale}.json`)
+    const parsed = JSON.parse(fs.readFileSync(localePath, "utf8")) as unknown
+    const keys = flattenJsonKeys(parsed)
     assert.ok(keys.size > 0, `Translation resources must exist for ${locale}`)
     for (const key of usedKeys) {
       if (!keys.has(key)) missing.push(`${locale}:${key}`)

@@ -1,11 +1,11 @@
-use crate::tts::types::TtsParams;
+use crate::models::TtsParams;
 use serde_json::{json, Value};
 
-pub(crate) fn custom_speech_endpoint(endpoint_url: &str) -> &str {
+pub fn custom_speech_endpoint(endpoint_url: &str) -> &str {
     endpoint_url.trim()
 }
 
-pub(crate) fn build_custom_speech_body(params: &TtsParams, text: &str) -> Result<Value, String> {
+pub fn build_custom_speech_body(params: &TtsParams, text: &str) -> Result<Value, String> {
     let model = params.model.trim();
     if model.is_empty() {
         return Err("Model ID cannot be empty".into());
@@ -32,7 +32,7 @@ pub(crate) fn build_custom_speech_body(params: &TtsParams, text: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tts::types::{AudioFormat, ProviderId, TtsMode};
+    use crate::models::{AudioFormat, ProviderId, TtsMode};
 
     fn test_params(mode: TtsMode, model: &str) -> TtsParams {
         TtsParams {
@@ -59,10 +59,8 @@ mod tests {
 
     #[test]
     fn builds_custom_openai_compatible_request() {
-        let mut params = test_params(TtsMode::Basic, "third-party-tts");
-        params.voice = "vendor-voice".into();
+        let params = test_params(TtsMode::Basic, "third-party-tts");
         let body = build_custom_speech_body(&params, "Hello").unwrap();
-
         assert_eq!(body["model"], "third-party-tts");
         assert_eq!(body["input"], "Hello");
         assert_eq!(body["voice"], "vendor-voice");
@@ -75,7 +73,6 @@ mod tests {
         let mut params = test_params(TtsMode::Basic, "third-party-tts");
         params.performance_prompt.clear();
         let body = build_custom_speech_body(&params, "Hello").unwrap();
-
         assert!(body.get("instructions").is_none());
     }
 }

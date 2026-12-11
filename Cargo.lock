@@ -896,6 +896,8 @@ name = "draft-whisper"
 version = "0.1.3"
 dependencies = [
  "base64 0.23.1",
+ "dw-core",
+ "dw-mcp",
  "keyring-core",
  "log",
  "objc2",
@@ -909,6 +911,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-log",
  "tauri-plugin-opener",
+ "tokio",
  "window-vibrancy",
  "windows",
  "windows-core",
@@ -935,6 +938,33 @@ name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
+name = "dw-core"
+version = "0.1.3"
+dependencies = [
+ "base64 0.23.1",
+ "dirs",
+ "keyring-core",
+ "log",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "windows-native-keyring-store",
+]
+
+[[package]]
+name = "dw-mcp"
+version = "0.1.3"
+dependencies = [
+ "dw-core",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "dyn-clone"

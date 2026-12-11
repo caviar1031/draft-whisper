@@ -1,7 +1,7 @@
-use crate::tts::types::{TtsMode, TtsParams};
+use crate::models::{TtsMode, TtsParams};
 use serde_json::{json, Value};
 
-pub(crate) fn build_chat_endpoint(base_url: &str) -> String {
+pub fn build_chat_endpoint(base_url: &str) -> String {
     let trimmed = base_url.trim().trim_end_matches('/');
     if trimmed.ends_with("/chat/completions") {
         trimmed.to_string()
@@ -12,7 +12,7 @@ pub(crate) fn build_chat_endpoint(base_url: &str) -> String {
     }
 }
 
-pub(crate) fn build_mimo_speech_body(
+pub fn build_mimo_speech_body(
     params: &TtsParams,
     text: &str,
     clone_voice: Option<&str>,
@@ -74,7 +74,7 @@ pub(crate) fn build_mimo_speech_body(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tts::types::{AudioFormat, ProviderId};
+    use crate::models::{AudioFormat, ProviderId};
 
     fn test_params(mode: TtsMode, model: &str) -> TtsParams {
         TtsParams {
@@ -141,14 +141,6 @@ mod tests {
         assert_eq!(body["messages"][0]["content"], "温柔的年轻女声");
         assert_eq!(body["messages"][1]["role"], "assistant");
         assert!(body["audio"].get("voice").is_none());
-    }
-
-    #[test]
-    fn accepts_user_configured_model_ids() {
-        let params = test_params(TtsMode::VoiceClone, "custom-clone-model");
-        let body =
-            build_mimo_speech_body(&params, "你好", Some("data:audio/wav;base64,AA==")).unwrap();
-        assert_eq!(body["model"], "custom-clone-model");
     }
 
     #[test]

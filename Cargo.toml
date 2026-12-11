@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dw-core",
+    "crates/dw-mcp",
+    "src-tauri",
+]

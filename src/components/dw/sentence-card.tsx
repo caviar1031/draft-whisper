@@ -17,7 +17,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
-import { copyAudioToClipboard, nativeDragFile, showInFinder } from "@/services/audio"
+import { useNativeFileDrag } from "@/hooks/use-native-file-drag"
+import { copyAudioToClipboard, showInFinder } from "@/services/audio"
 import type { Sentence } from "@/types/sentence"
 import type { SentenceEditTarget } from "@/utils/director-mode"
 import { keyboardShortcutLabels } from "@/utils/keyboard-shortcuts"
@@ -25,8 +26,7 @@ import { keyboardShortcutLabels } from "@/utils/keyboard-shortcuts"
 // 卡片可视状态 — 由 status 派生 + 播放/编辑等 UI 状态叠加
 export type CardView = "queued" | "generating" | "ready" | "playing" | "failed" | "editing"
 
-const WINDOWS_DRAG_THRESHOLD_PX = 4
-const isWindows = navigator.userAgent.includes("Windows")
+const isWindows = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows")
 
 interface SentenceCardProps {
   sentence: Sentence
@@ -72,7 +72,6 @@ export function SentenceCard({
   const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle")
   const [actionError, setActionError] = useState<string | null>(null)
   const cardRef = useRef<HTMLDivElement>(null)
-  const dragGestureCleanupRef = useRef<(() => void) | null>(null)
 
   const historyCount = sentence.audioHistory.length
   const currentIndex = useMemo(() => {
@@ -80,78 +79,13 @@ export function SentenceCard({
     return sentence.audioHistory.findIndex((v) => v.audioPath === sentence.audioPath)
   }, [sentence.audioPath, sentence.audioHistory, historyCount])
 
-  const startNativeDrag = useCallback((path: string) => {
-    setActionError(null)
-    setTimeout(
-      () =>
-        void nativeDragFile(path).catch((error) => {
-          setActionError(error instanceof Error ? error.message : String(error))
-        }),
-      0,
-    )
-  }, [])
-
-  // Windows Explorer uses a small movement threshold before entering its modal OLE
-  // drag loop. Keep the established immediate AppKit gesture on macOS, while avoiding
-  // accidental Windows drags when the handle is only clicked.
-  const handleDragPointerDown = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      if (!sentence.audioPath || view !== "ready" || event.button !== 0) return
-
-      event.preventDefault()
-      event.stopPropagation()
-      const path = sentence.audioPath
-
-      if (!isWindows) {
-        startNativeDrag(path)
-        return
-      }
-
-      dragGestureCleanupRef.current?.()
-      const { pointerId, clientX: startX, clientY: startY } = event
-
-      const cleanup = () => {
-        window.removeEventListener("pointermove", handlePointerMove, true)
-        window.removeEventListener("pointerup", handlePointerEnd, true)
-        window.removeEventListener("pointercancel", handlePointerEnd, true)
-        if (dragGestureCleanupRef.current === cleanup) {
-          dragGestureCleanupRef.current = null
-        }
-      }
-
-      const handlePointerMove = (moveEvent: PointerEvent) => {
-        if (moveEvent.pointerId !== pointerId) return
-        if ((moveEvent.buttons & 1) === 0) {
-          cleanup()
-          return
-        }
-
-        const distance = Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY)
-        if (distance < WINDOWS_DRAG_THRESHOLD_PX) return
-
-        moveEvent.preventDefault()
-        cleanup()
-        startNativeDrag(path)
-      }
-
-      const handlePointerEnd = (endEvent: PointerEvent) => {
-        if (endEvent.pointerId === pointerId) cleanup()
-      }
-
-      dragGestureCleanupRef.current = cleanup
-      window.addEventListener("pointermove", handlePointerMove, true)
-      window.addEventListener("pointerup", handlePointerEnd, true)
-      window.addEventListener("pointercancel", handlePointerEnd, true)
-    },
-    [sentence.audioPath, startNativeDrag, view],
-  )
-
-  useEffect(
-    () => () => {
-      dragGestureCleanupRef.current?.()
-    },
-    [],
-  )
+  const clearActionError = useCallback(() => setActionError(null), [])
+  const { handleDragPointerDown } = useNativeFileDrag({
+    audioPath: sentence.audioPath,
+    enabled: view === "ready",
+    onError: setActionError,
+    onClearError: clearActionError,
+  })
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
