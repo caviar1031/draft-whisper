@@ -413,7 +413,7 @@ interface Project {
 
 - 并行开发使用独立 `git worktree`，从明确的目标分支和提交创建；创建前检查
   `git status`、`git worktree list` 和同名分支。
-- 分支默认使用 `codex/<task-name>`；worktree 放在仓库同级目录，避免嵌套 worktree
+- 分支按语义命名，默认使用 `feat/<task-name>`、`fix/<task-name>` 或 `refactor/<task-name>`；worktree 放在仓库同级目录，避免嵌套 worktree
   污染主仓库。
 - 需求文档写在任务 worktree 内，至少包含：背景、目标、允许修改范围、非目标、
   行为兼容要求、自动化验收、手工验收和交付格式。
