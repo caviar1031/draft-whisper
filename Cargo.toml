@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dw-core",
+    "crates/dw-mcp",
+    "crates/dw-cli",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.99.1"
+license = "GPL-3.0-only"

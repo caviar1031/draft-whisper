@@ -1,0 +1,56 @@
+{
+  "name": "draft-whisper",
+  "private": true,
+  "version": "0.2.0",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "lint": "biome check .",
+    "lint:fix": "biome check . --write",
+    "format": "biome format . --write",
+    "test": "npm run test:frontend && npm run test:rust",
+    "test:frontend": "node --test tests/*.test.ts",
+    "test:rust": "node scripts/prepare-cli-sidecar.mjs --dev && cargo test --workspace",
+    "release:check": "node scripts/validate-release-version.mjs",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "@fontsource-variable/dm-sans": "^5.3.0",
+    "@fontsource-variable/geist": "^5.3.0",
+    "@tauri-apps/api": "^2.12.4",
+    "@tauri-apps/plugin-dialog": "^2.8.4",
+    "@tauri-apps/plugin-opener": "^2.7.2",
+    "clsx": "^2.1.1",
+    "i18next": "^26.6.0",
+    "kubai-icons-react": "^0.24.0",
+    "pinyin-pro": "^3.29.5",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-i18next": "^17.1.10",
+    "tailwind-merge": "^3.7.0",
+    "tw-animate-css": "^1.4.0",
+    "zustand": "^5.0.16"
+  },
+  "devDependencies": {
+    "@babel/parser": "^8.0.10",
+    "@babel/types": "^8.0.10",
+    "@biomejs/biome": "^2.6.4",
+    "@tailwindcss/vite": "^4.3.3",
+    "@tauri-apps/cli": "^2.12.4",
+    "@types/node": "^24.19.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "tailwindcss": "^4.3.3",
+    "typescript": "~7.0.2",
+    "vite": "^8.3.5"
+  },
+  "engines": {
+    "node": ">=24.17.0 <25",
+    "npm": ">=11"
+  }
+}

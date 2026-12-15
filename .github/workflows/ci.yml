@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - main
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches:
+      - develop
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  RUSTUP_TOOLCHAIN: 1.99.1
+
+jobs:
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Run frontend tests
+        run: npm run test:frontend
+
+      - name: Validate version metadata
+        run: npm run release:check
+
+  native:
+    name: Native / ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+          - name: Windows x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy, rustfmt
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: ci-${{ matrix.target }}
+          workspaces: . -> target
+
+      - name: Cargo fmt
+        run: cargo fmt --all -- --check
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Prepare CLI sidecar
+        env:
+          DW_SIDECAR_TARGET: ${{ matrix.target }}
+          DW_SIDECAR_PROFILE: dev
+        run: node scripts/prepare-cli-sidecar.mjs --dev
+
+      - name: Cargo check
+        run: cargo check --locked --workspace --target ${{ matrix.target }}
+
+      - name: Cargo test
+        run: cargo test --locked --workspace --target ${{ matrix.target }}
+
+      - name: Verify system credential storage
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --package dw-core --target ${{ matrix.target }} --lib credentials::tests::stores_api_keys_in_system_credential_store -- --ignored --exact 2>&1 | node scripts/require-cargo-test-output.mjs
+
+      - name: Cargo clippy
+        run: cargo clippy --locked --workspace --target ${{ matrix.target }} --all-targets -- -D warnings
+
+      - name: Build desktop application
+        env:
+          DW_SIDECAR_TARGET: ${{ matrix.target }}
+        run: npm run tauri build -- --target ${{ matrix.target }} --no-bundle

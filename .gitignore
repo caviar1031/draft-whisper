@@ -1,0 +1,51 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileprovision
+
+# Test output
+coverage
+
+# Rust
+target/
+src-tauri/target
+
+# Tauri auto-generated
+src-tauri/gen/
+src-tauri/binaries/draft-whisper-cli-*
+
+# TTS 音频缓存（dev 模式 sandbox fallback 会写到项目本地）
+.cache
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+.trae/
+.trae-cn/
+.workbuddy/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

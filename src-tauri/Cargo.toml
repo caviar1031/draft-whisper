@@ -1,0 +1,55 @@
+[package]
+name = "draft-whisper"
+version.workspace = true
+description = "AI 配音桌面工具 - 一句一句管理你的配音"
+authors = ["caviar1031"]
+license.workspace = true
+repository = "https://github.com/caviar1031/draft-whisper"
+homepage = "https://github.com/caviar1031/draft-whisper"
+readme = "../README.md"
+keywords = ["tauri", "tts", "voice-over", "macos"]
+categories = ["gui", "multimedia"]
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+name = "draft_whisper_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7.4", features = [] }
+
+[dependencies]
+dw-core = { path = "../crates/dw-core" }
+serde_json = "1.0.154"
+serde = { version = "1.0.229", features = ["derive"] }
+log = "0.4.35"
+tauri = { version = "2.12.5", features = ["macos-private-api"] }
+tauri-plugin-log = "2.10.1"
+tauri-plugin-dialog = "2.8.4"
+tauri-plugin-opener = "2.7.2"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_SystemServices",
+  "Win32_UI_Shell",
+] }
+
+# macOS 原生文件拖拽 — 用于将音频文件拖入剪映/Premiere 等剪辑软件
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = "0.3.2"
+objc2-foundation = "0.3.2"
+# macOS 动态毛玻璃 (Vibrancy) — Tauri 2 直接在 setup 中应用
+window-vibrancy = "0.8.1"

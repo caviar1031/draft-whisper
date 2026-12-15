@@ -1,0 +1,64 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "enables the default permissions",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-close",
+    "core:window:allow-hide",
+    "core:window:allow-is-maximized",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-always-on-top",
+    "dialog:allow-open",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://mimo.mi.com/docs/zh-CN/quick-start/usage-guide/audio/speech-synthesis-v2.5"
+        },
+        {
+          "url": "https://docs.fish.audio/developer-guide/getting-started/quickstart"
+        },
+        {
+          "url": "https://github.com/caviar1031/draft-whisper"
+        },
+        {
+          "url": "https://github.com/tauri-apps/tauri"
+        },
+        {
+          "url": "https://github.com/facebook/react"
+        },
+        {
+          "url": "https://github.com/kubai087/kubai-icons"
+        },
+        {
+          "url": "https://github.com/mui/base-ui"
+        },
+        {
+          "url": "https://github.com/pmndrs/zustand"
+        },
+        {
+          "url": "https://github.com/tailwindlabs/tailwindcss"
+        },
+        {
+          "url": "https://github.com/i18next/i18next"
+        },
+        {
+          "url": "https://github.com/zh-lx/pinyin-pro"
+        },
+        {
+          "url": "https://github.com/tokio-rs/tokio"
+        },
+        {
+          "url": "https://github.com/seanmonstar/reqwest"
+        },
+        {
+          "url": "https://github.com/serde-rs/serde"
+        }
+      ]
+    }
+  ]
+}
