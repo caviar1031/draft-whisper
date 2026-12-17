@@ -155,13 +155,13 @@
       display: none;
     }
 
-    .dw-project-config-content > .dw-scroll-viewport,
-    .dw-custom-select-list > .dw-scroll-viewport {
+    .dw-project-config-content[data-scrollable="true"] > .dw-scroll-viewport,
+    .dw-custom-select-list[data-scrollable="true"] > .dw-scroll-viewport {
       padding-right: 0;
     }
 
-    .dw-voice-tab > .dw-scroll-viewport,
-    .dw-project-list > .dw-scroll-viewport {
+    .dw-voice-tab[data-scrollable="true"] > .dw-scroll-viewport,
+    .dw-project-list[data-scrollable="true"] > .dw-scroll-viewport {
       padding-right: 4px;
     }
   }

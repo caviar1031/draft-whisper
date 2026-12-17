@@ -16,7 +16,9 @@ import {
   PAGE_DURATION_MS,
   pageScrollTarget,
   resolveBarVisibility,
+  resolveScrollLane,
   type ScrollbarMode,
+  type ScrollLaneState,
   scrollbarModeFromProbe,
   scrollTopForThumbOffset,
   stepThumbLength,
@@ -176,6 +178,11 @@ function ScrollAreaOverlay({ viewportRef }: { viewportRef: RefObject<HTMLElement
     let writtenScrollTop: number | null = null
     let pageAnim: { from: number; to: number; start: number } | null = null
     let hideTimer = 0
+    let lane: ScrollLaneState = {
+      laneActive: host.dataset.scrollable === "true",
+      suppressed: false,
+      released: false,
+    }
 
     const motionMedia = window.matchMedia("(prefers-reduced-motion: reduce)")
 
@@ -239,7 +246,10 @@ function ScrollAreaOverlay({ viewportRef }: { viewportRef: RefObject<HTMLElement
           ? 0
           : clampUnit(scrollTop / maxScroll) * maxOffset
 
-      const overflowing = !geometry.hidden && clientHeight > 0
+      lane = resolveScrollLane(lane, scrollHeight, clientHeight)
+      if (lane.laneActive) host.dataset.scrollable = "true"
+      else delete host.dataset.scrollable
+      const overflowing = lane.laneActive && clientHeight > 0
       thumb.style.height = `${renderedLength}px`
       thumb.style.transform = `translate3d(0, ${THUMB_END_INSET_PX + offset}px, 0)`
 
@@ -405,6 +415,7 @@ function ScrollAreaOverlay({ viewportRef }: { viewportRef: RefObject<HTMLElement
       unregister()
       host.classList.remove("is-overflowing", "is-bar-visible", "is-hot", "is-dragging")
       delete host.dataset.scrollbar
+      delete host.dataset.scrollable
     }
   }, [viewportRef])
 

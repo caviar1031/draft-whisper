@@ -678,8 +678,11 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding-right: 10px;
     outline: none;
+  }
+
+  .dw-custom-select-list[data-scrollable="true"] > .dw-scroll-viewport {
+    padding-right: 10px;
   }
 
   .dw-custom-select-option {

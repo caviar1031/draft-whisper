@@ -70,6 +70,10 @@
 
   .dw-voice-tab > .dw-scroll-viewport {
     overscroll-behavior: contain;
+    padding-right: 4px;
+  }
+
+  .dw-voice-tab[data-scrollable="true"] > .dw-scroll-viewport {
     padding-right: 12px;
   }
 

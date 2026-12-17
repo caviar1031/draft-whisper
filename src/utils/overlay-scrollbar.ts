@@ -9,6 +9,22 @@ export const PAGE_FRACTION = 0.9
 export const PAGE_DURATION_MS = 260
 export const HIDE_DELAY_MS = 800
 export const THUMB_EASE_RATE = 14
+/** Ignore a subpixel surplus so a resting menu does not grow a lane. */
+export const SCROLL_LANE_ON_PX = 1
+/**
+ * After a lane toggle fails to settle (text wrapping at the boundary),
+ * stay without a lane until the content overflows by a full line.
+ */
+export const SCROLL_LANE_REARM_PX = 24
+
+export interface ScrollLaneState {
+  /** Reserve the right lane and draw the overlay bar. */
+  laneActive: boolean
+  /** A wrap-boundary flip was detected; ignore tiny overflow until rearm. */
+  suppressed: boolean
+  /** The lane was removed on the previous decision. */
+  released: boolean
+}
 
 export type ScrollbarMode = "always" | "when-scrolling"
 
@@ -180,4 +196,42 @@ export function resolveBarVisibility(input: {
 
 export function overlayHideDelay(reducedMotion: boolean): number {
   return reducedMotion ? 0 : HIDE_DELAY_MS
+}
+
+export function initialScrollLaneState(): ScrollLaneState {
+  return { laneActive: false, suppressed: false, released: false }
+}
+
+/**
+ * Turn the scrollbar lane on only while the content overflows vertically.
+ * Padding for that lane can reflow text and change the overflow by a pixel
+ * or a line, which would otherwise toggle the lane on every resize. A turn
+ * off that is immediately contradicted freezes the lane off until the
+ * overflow is clearly larger than that boundary.
+ */
+export function resolveScrollLane(
+  state: ScrollLaneState,
+  scrollHeight: number,
+  clientHeight: number,
+): ScrollLaneState {
+  if (clientHeight <= 0) {
+    return { laneActive: false, suppressed: state.suppressed, released: false }
+  }
+  const overflow = scrollHeight - clientHeight
+
+  if (state.suppressed) {
+    if (overflow > SCROLL_LANE_REARM_PX) {
+      return { laneActive: true, suppressed: false, released: false }
+    }
+    return { laneActive: false, suppressed: true, released: false }
+  }
+
+  const overflows = overflow > SCROLL_LANE_ON_PX
+  if (!state.laneActive && overflows && state.released) {
+    return { laneActive: false, suppressed: true, released: false }
+  }
+  if (state.laneActive && !overflows) {
+    return { laneActive: false, suppressed: false, released: true }
+  }
+  return { laneActive: overflows, suppressed: false, released: false }
 }

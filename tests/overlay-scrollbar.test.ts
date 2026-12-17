@@ -5,12 +5,16 @@ import {
   computeThumbLength,
   easedScrollTop,
   HIDE_DELAY_MS,
+  initialScrollLaneState,
   isScrollbarActive,
   overlayHideDelay,
   PAGE_DURATION_MS,
   PAGE_FRACTION,
   pageScrollTarget,
   resolveBarVisibility,
+  resolveScrollLane,
+  SCROLL_LANE_ON_PX,
+  SCROLL_LANE_REARM_PX,
   scrollbarModeFromProbe,
   scrollTopForThumbOffset,
   stepThumbLength,
@@ -270,4 +274,51 @@ test("thumb length helper matches the geometry cap and floor", () => {
   assert.equal(computeThumbLength(0.95, 500), 500 * THUMB_MAX_RATIO)
   assert.equal(computeThumbLength(0.01, 400), THUMB_MIN_PX)
   assert.equal(computeThumbLength(0.9, 0), 0)
+})
+
+test("keeps the scrollbar lane off when a short menu does not overflow", () => {
+  const resting = resolveScrollLane(initialScrollLaneState(), 96, 96)
+  assert.equal(resting.laneActive, false)
+  assert.equal(resting.suppressed, false)
+
+  const subpixel = resolveScrollLane(initialScrollLaneState(), 96 + SCROLL_LANE_ON_PX, 96)
+  assert.equal(subpixel.laneActive, false)
+})
+
+test("reserves the scrollbar lane only while the content overflows", () => {
+  const opened = resolveScrollLane(initialScrollLaneState(), 480, 200)
+  assert.equal(opened.laneActive, true)
+
+  const stillOpen = resolveScrollLane(opened, 480, 200)
+  assert.equal(stillOpen.laneActive, true)
+  assert.equal(stillOpen.suppressed, false)
+
+  const closed = resolveScrollLane(stillOpen, 180, 200)
+  assert.equal(closed.laneActive, false)
+  assert.equal(closed.released, true)
+
+  const staysClosed = resolveScrollLane(closed, 180, 200)
+  assert.equal(staysClosed.laneActive, false)
+  assert.equal(staysClosed.suppressed, false)
+})
+
+test("freezes the lane off when a wrap boundary would toggle it every frame", () => {
+  const turnedOn = resolveScrollLane(initialScrollLaneState(), 204, 200)
+  assert.equal(turnedOn.laneActive, true)
+
+  const turnedOff = resolveScrollLane(turnedOn, 200, 200)
+  assert.equal(turnedOff.laneActive, false)
+  assert.equal(turnedOff.released, true)
+
+  const contradicted = resolveScrollLane(turnedOff, 204, 200)
+  assert.equal(contradicted.laneActive, false)
+  assert.equal(contradicted.suppressed, true)
+
+  const stillQuiet = resolveScrollLane(contradicted, 208, 200)
+  assert.equal(stillQuiet.laneActive, false)
+  assert.equal(stillQuiet.suppressed, true)
+
+  const rearmed = resolveScrollLane(stillQuiet, 200 + SCROLL_LANE_REARM_PX + 1, 200)
+  assert.equal(rearmed.laneActive, true)
+  assert.equal(rearmed.suppressed, false)
 })
