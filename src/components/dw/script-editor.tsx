@@ -2,6 +2,7 @@ import { X } from "kubai-icons-react/line"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ModalLayer } from "@/components/ui/modal-layer"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Select } from "@/components/ui/select"
 import type { ApiConfig } from "@/types/api-config"
 import type { AudioFormat, TtsMode } from "@/types/tts"
@@ -299,7 +300,7 @@ export function ScriptEditor({
 
         {/* Voice Tab */}
         {activeTab === "voice" && (
-          <div className="dw-voice-tab">
+          <ScrollArea className="dw-voice-tab">
             <div className="dw-settings-field">
               <div className="dw-settings-label">
                 {t("editor.apiConfig")}
@@ -442,7 +443,7 @@ export function ScriptEditor({
                 </div>
               </>
             )}
-          </div>
+          </ScrollArea>
         )}
 
         {/* Footer */}

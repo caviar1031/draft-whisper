@@ -1,0 +1,168 @@
+@layer components {
+  /*
+   * The host keeps the layout box. The viewport scrolls natively.
+   * The bar is a sibling, so it takes no width and cannot change scroll height.
+   */
+  .dw-scroll-host {
+    --dw-scroll-hit: 12px;
+    --dw-scroll-thumb: 4px;
+    --dw-scroll-thumb-hot: 8px;
+    --dw-scroll-edge: 3px;
+    --dw-scroll-ink: var(--text-800);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .dw-scroll-viewport {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .dw-scroll-viewport::-webkit-scrollbar {
+    display: none;
+  }
+
+  .dw-scroll-host.is-menu {
+    --dw-scroll-hit: 10px;
+  }
+
+  /* Keep the hovered menu thumb inside the 10px lane, clear of row highlights. */
+  .dw-scroll-host.is-menu.is-hot,
+  .dw-scroll-host.is-menu.is-dragging {
+    --dw-scroll-edge: 1px;
+  }
+
+  .dw-scroll-bar {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: var(--dw-scroll-hit);
+    z-index: 5;
+    pointer-events: none;
+    opacity: 0;
+    overflow-anchor: none;
+    user-select: none;
+    transition: opacity 200ms ease;
+  }
+
+  .dw-scroll-host[data-scrollbar="always"].is-overflowing .dw-scroll-bar,
+  .dw-scroll-host.is-overflowing.is-bar-visible .dw-scroll-bar {
+    opacity: 1;
+  }
+
+  .dw-scroll-hit {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    touch-action: none;
+  }
+
+  .dw-scroll-host.is-overflowing .dw-scroll-hit {
+    pointer-events: auto;
+  }
+
+  .dw-scroll-track {
+    position: absolute;
+    top: 3px;
+    right: var(--dw-scroll-edge);
+    bottom: 3px;
+    width: var(--dw-scroll-thumb-hot);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--dw-scroll-ink) 6%, transparent);
+    opacity: 0;
+    transition: opacity 150ms ease, right 150ms ease;
+  }
+
+  .dw-scroll-host.is-hot .dw-scroll-track,
+  .dw-scroll-host.is-dragging .dw-scroll-track {
+    opacity: 1;
+  }
+
+  .dw-scroll-thumb {
+    position: absolute;
+    top: 0;
+    right: var(--dw-scroll-edge);
+    width: var(--dw-scroll-thumb);
+    height: 0;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--dw-scroll-ink) 40%, transparent);
+    transition:
+      width 150ms ease,
+      right 150ms ease,
+      background-color 150ms ease;
+  }
+
+  .dw-scroll-host[data-scrollbar="when-scrolling"] .dw-scroll-thumb {
+    background: color-mix(in srgb, var(--dw-scroll-ink) 30%, transparent);
+  }
+
+  .dw-scroll-host.is-hot .dw-scroll-thumb,
+  .dw-scroll-host.is-dragging .dw-scroll-thumb {
+    width: var(--dw-scroll-thumb-hot);
+  }
+
+  .dw-scroll-host.is-hot .dw-scroll-thumb {
+    background: color-mix(in srgb, var(--dw-scroll-ink) 50%, transparent);
+  }
+
+  .dw-scroll-host.is-dragging .dw-scroll-thumb {
+    background: color-mix(in srgb, var(--dw-scroll-ink) 60%, transparent);
+  }
+
+  .dw-scrollbar-probe {
+    position: absolute;
+    top: -9999px;
+    left: 0;
+    width: 100px;
+    height: 100px;
+    overflow: scroll;
+    visibility: hidden;
+    pointer-events: none;
+    scrollbar-width: auto;
+  }
+
+  .dw-scrollbar-probe > div {
+    width: 100%;
+    height: 200px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dw-scroll-bar,
+    .dw-scroll-track,
+    .dw-scroll-thumb {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .dw-scroll-viewport {
+      scrollbar-width: auto;
+    }
+
+    .dw-scroll-viewport::-webkit-scrollbar {
+      display: block;
+    }
+
+    .dw-scroll-bar {
+      display: none;
+    }
+
+    .dw-project-config-content > .dw-scroll-viewport,
+    .dw-custom-select-list > .dw-scroll-viewport {
+      padding-right: 0;
+    }
+
+    .dw-voice-tab > .dw-scroll-viewport,
+    .dw-project-list > .dw-scroll-viewport {
+      padding-right: 4px;
+    }
+  }
+}

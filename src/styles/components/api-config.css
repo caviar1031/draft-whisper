@@ -270,12 +270,14 @@
   }
 
   .dw-api-editor-body {
+    min-height: 0;
+  }
+
+  .dw-api-editor-body > .dw-scroll-viewport {
     display: flex;
     flex-direction: column;
     gap: 12px;
-    min-height: 0;
     padding: 14px;
-    overflow-y: auto;
   }
 
   .dw-api-editor-grid {

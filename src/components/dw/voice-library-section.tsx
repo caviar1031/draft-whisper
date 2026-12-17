@@ -14,6 +14,7 @@ import {
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ModalLayer } from "@/components/ui/modal-layer"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Select } from "@/components/ui/select"
 import {
   cleanupAudioFiles,
@@ -312,7 +313,7 @@ export function VoiceLibrarySection() {
                 <X size={16} trigger="auto" />
               </button>
             </header>
-            <div className="dw-api-editor-body">
+            <ScrollArea className="dw-api-editor-body">
               <label className="dw-settings-label">
                 {t("voiceLibrary.name")}
                 <input
@@ -324,7 +325,7 @@ export function VoiceLibrarySection() {
               <div className="dw-resource-file-path">{sampleDraft.sourcePath}</div>
               <p className="dw-resource-rule">{t("voiceLibrary.clone.rules")}</p>
               {sampleError && <div className="dw-settings-inline-error">{sampleError}</div>}
-            </div>
+            </ScrollArea>
             <footer className="dw-api-editor-footer">
               <span />
               <div>
@@ -360,7 +361,7 @@ export function VoiceLibrarySection() {
                 <X size={16} trigger="auto" />
               </button>
             </header>
-            <div className="dw-api-editor-body">
+            <ScrollArea className="dw-api-editor-body">
               <label className="dw-settings-label">
                 {t("voiceLibrary.name")}
                 <input
@@ -369,7 +370,7 @@ export function VoiceLibrarySection() {
                   onChange={(event) => setRenameDraft({ ...renameDraft, name: event.target.value })}
                 />
               </label>
-            </div>
+            </ScrollArea>
             <footer className="dw-api-editor-footer">
               <span />
               <div>
@@ -511,7 +512,7 @@ function VoiceDesignEditor({
             <X size={16} />
           </button>
         </header>
-        <div className="dw-api-editor-body">
+        <ScrollArea className="dw-api-editor-body">
           <section
             className="dw-resource-editor-section"
             aria-labelledby="voice-design-section-title"
@@ -599,7 +600,7 @@ function VoiceDesignEditor({
             </div>
           </section>
           {error && <div className="dw-settings-inline-error">{error}</div>}
-        </div>
+        </ScrollArea>
         <footer className="dw-api-editor-footer">
           <span />
           <div>

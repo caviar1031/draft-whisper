@@ -6,6 +6,7 @@ import { type CardView, SentenceCard } from "@/components/dw/sentence-card"
 import { TitleBar } from "@/components/dw/title-bar"
 import { Toolbar, type ToolbarAction } from "@/components/dw/toolbar"
 import { StatusBar, WindowShell } from "@/components/dw/window-shell"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { useAppKeyboardShortcuts } from "@/hooks/use-app-keyboard-shortcuts"
 import { useAudioPlayback } from "@/hooks/use-audio-playback"
 import { useCoreSync } from "@/hooks/use-core-sync"
@@ -384,7 +385,7 @@ function App() {
           {phase === "empty" ? (
             <EmptyState />
           ) : (
-            <div className="sentence-list">
+            <ScrollArea className="sentence-list">
               {sentences.map((sentence, index) => (
                 <SentenceCard
                   key={sentence.id}
@@ -416,7 +417,7 @@ function App() {
                   generationDisabledReason={localizedTtsConfigurationError ?? undefined}
                 />
               ))}
-            </div>
+            </ScrollArea>
           )}
 
           <StatusBar

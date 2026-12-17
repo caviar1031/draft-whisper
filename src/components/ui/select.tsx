@@ -1,6 +1,7 @@
 import { Select as SelectPrimitive } from "@base-ui/react/select"
 import { Check, ChevronDown } from "kubai-icons-react/line"
 
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
 
 export interface SelectOption<Value extends string> {
@@ -51,7 +52,9 @@ function Select<Value extends string>({
           alignItemWithTrigger={false}
         >
           <SelectPrimitive.Popup className="dw-custom-select-popup">
-            <SelectPrimitive.List className="dw-custom-select-list">
+            <SelectPrimitive.List
+              render={<ScrollArea variant="menu" className="dw-custom-select-list" />}
+            >
               {options.map((option) => (
                 <SelectPrimitive.Item
                   key={option.value}
