@@ -15,6 +15,7 @@ import {
 import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ModalLayer } from "@/components/ui/modal-layer"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Select } from "@/components/ui/select"
 import { saveVoiceSample } from "@/services/audio"
 import { testTts } from "@/services/tts"
@@ -349,7 +350,7 @@ export function ApiConfigEditor({
           </button>
         </header>
 
-        <div className="dw-api-editor-body">
+        <ScrollArea className="dw-api-editor-body">
           <div className="dw-api-editor-grid">
             <label className="dw-settings-label">
               {t("settings.editor.name")}
@@ -619,7 +620,7 @@ export function ApiConfigEditor({
               <CircleAlert size={13} trigger="auto" /> {formError}
             </div>
           )}
-        </div>
+        </ScrollArea>
 
         <footer className="dw-api-editor-footer">
           <span>{t("settings.capabilities", { count: enabledCount })}</span>

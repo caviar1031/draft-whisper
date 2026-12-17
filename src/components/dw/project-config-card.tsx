@@ -2,6 +2,7 @@ import { Folder, FolderPlus, Trash, TriangleAlert, X } from "kubai-icons-react/l
 import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ModalLayer } from "@/components/ui/modal-layer"
+import { ScrollArea } from "@/components/ui/scroll-area"
 
 interface ProjectConfigCardProps {
   currentProject: string | null
@@ -114,7 +115,7 @@ export function ProjectConfigCard({
           </button>
         </div>
 
-        <div className="dw-project-config-content">
+        <ScrollArea className="dw-project-config-content">
           {errorMessage && (
             <div className="dw-error-detail" role="alert">
               <TriangleAlert className="dw-error-icon" size={14} strokeWidth={2} trigger="auto" />
@@ -145,7 +146,7 @@ export function ProjectConfigCard({
           <div className="dw-project-config-section">
             <div className="dw-project-config-label">{t("project.available")}</div>
             {projects.length > 0 ? (
-              <div className="dw-project-list">
+              <ScrollArea variant="menu" className="dw-project-list">
                 {projects.map((project) => (
                   <div key={project} className="dw-project-item-row">
                     <button
@@ -169,7 +170,7 @@ export function ProjectConfigCard({
                     </button>
                   </div>
                 ))}
-              </div>
+              </ScrollArea>
             ) : (
               <div className="dw-project-empty">{t("project.empty")}</div>
             )}
@@ -221,7 +222,7 @@ export function ProjectConfigCard({
               </button>
             )}
           </div>
-        </div>
+        </ScrollArea>
       </ModalLayer.Panel>
     </ModalLayer>
   )

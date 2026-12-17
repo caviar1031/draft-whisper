@@ -41,19 +41,4 @@
     -ms-overflow-style: none;
     scrollbar-width: none;
   }
-
-  /* thin glass scrollbar */
-  .dw-scroll::-webkit-scrollbar {
-    width: 6px;
-  }
-  .dw-scroll::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  .dw-scroll::-webkit-scrollbar-thumb {
-    background: var(--glass-divider-strong);
-    border-radius: 3px;
-  }
-  .dw-scroll::-webkit-scrollbar-thumb:hover {
-    background: var(--glass-bg-card-subtle);
-  }
 }

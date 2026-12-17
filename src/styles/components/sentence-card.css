@@ -3,8 +3,10 @@
   .sentence-list {
     flex: 1;
     min-width: 0;
-    overflow-y: auto;
-    overflow-x: hidden;
+    min-height: 0;
+  }
+
+  .sentence-list > .dw-scroll-viewport {
     padding: 12px;
     display: flex;
     flex-direction: column;

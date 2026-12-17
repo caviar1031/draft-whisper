@@ -30,10 +30,17 @@
 
   .dw-project-config-content {
     flex: 1;
-    overflow-y: auto;
+    min-height: 0;
+  }
+
+  .dw-project-config-content > .dw-scroll-viewport {
     display: flex;
     flex-direction: column;
     gap: 20px;
+  }
+
+  .dw-project-config-content[data-scrollable="true"] > .dw-scroll-viewport {
+    padding-right: 12px;
   }
 
   .dw-project-config-section {
@@ -80,14 +87,21 @@
   }
 
   .dw-project-list {
+    max-height: 200px;
+    border-radius: 12px;
+    background: var(--glass-surface);
+    overflow: hidden;
+  }
+
+  .dw-project-list > .dw-scroll-viewport {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    max-height: 200px;
-    overflow-y: auto;
     padding: 4px;
-    border-radius: 12px;
-    background: var(--glass-surface);
+  }
+
+  .dw-project-list[data-scrollable="true"] > .dw-scroll-viewport {
+    padding-right: 10px;
   }
 
   .dw-project-item {
@@ -116,14 +130,14 @@
     flex: 1;
   }
 
-  .dw-project-config-content > .dw-error-detail {
+  .dw-project-config-content > .dw-scroll-viewport > .dw-error-detail {
     margin: 0 0 12px;
     padding: 10px 12px;
     border-radius: 10px;
     background: color-mix(in srgb, var(--state-error) 8%, transparent);
   }
 
-  .dw-project-config-content > .dw-error-detail .dw-error-msg {
+  .dw-project-config-content > .dw-scroll-viewport > .dw-error-detail .dw-error-msg {
     white-space: normal;
   }
 

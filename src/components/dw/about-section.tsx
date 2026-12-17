@@ -3,6 +3,7 @@ import { ArrowUpRight, ChevronRight, X } from "kubai-icons-react/line"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ModalLayer } from "@/components/ui/modal-layer"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { isTauriRuntime } from "@/services/core"
 
 interface OpenSourceCredit {
@@ -119,7 +120,7 @@ export function AboutSection() {
               </button>
             </header>
 
-            <div className="dw-api-editor-body">
+            <ScrollArea className="dw-api-editor-body">
               {openError && (
                 <p className="dw-agent-error-text" role="alert">
                   {openError}
@@ -141,7 +142,7 @@ export function AboutSection() {
                   </button>
                 ))}
               </div>
-            </div>
+            </ScrollArea>
           </ModalLayer.Panel>
         </ModalLayer>
       )}

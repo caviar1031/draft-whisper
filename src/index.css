@@ -15,4 +15,5 @@
 @import "./styles/components/script-editor.css";
 @import "./styles/components/api-config.css";
 @import "./styles/components/resources.css";
+@import "./styles/components/scroll-area.css";
 @import "./styles/accessibility.css";

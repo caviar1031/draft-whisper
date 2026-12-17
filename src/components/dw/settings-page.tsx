@@ -12,6 +12,7 @@ import {
 import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ModalLayer } from "@/components/ui/modal-layer"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Select } from "@/components/ui/select"
 import i18n from "@/i18n"
 import { countApiConfigReferences, reassignApiConfigReferences } from "@/stores/project-store"
@@ -91,7 +92,7 @@ export function SettingsPage() {
         </div>
       </header>
 
-      <main className="dw-settings-content">
+      <ScrollArea as="main" className="dw-settings-content">
         <SettingsSection title={t("settings.general")}>
           <div className="dw-preference-row">
             <div>
@@ -258,7 +259,7 @@ export function SettingsPage() {
         </section>
 
         <AboutSection />
-      </main>
+      </ScrollArea>
 
       {providerPickerOpen && (
         <ProviderPicker
@@ -313,7 +314,7 @@ function ProviderPicker({
           </button>
         </header>
 
-        <div className="dw-api-editor-body">
+        <ScrollArea className="dw-api-editor-body">
           <div className="dw-provider-picker-options">
             {Object.values(PROVIDERS).map((provider) => (
               <button
@@ -333,7 +334,7 @@ function ProviderPicker({
               </button>
             ))}
           </div>
-        </div>
+        </ScrollArea>
       </ModalLayer.Panel>
     </ModalLayer>
   )
