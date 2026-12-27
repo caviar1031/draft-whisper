@@ -14,7 +14,8 @@ DraftWhisper is a local AI voiceover workbench powered by the unified `draft-whi
 3. **Remind the user if project audio lives outside an accessible folder**: If a user's existing audio or project files live outside the workspace directory you can freely read, repeated external file-tool checks trigger permission prompts and waste time and tokens. Proactively tell the user and recommend exporting the project into the workspace (`draft-whisper export --project <name> --dir ./voiceover --json`) or granting folder access.
 4. **Prefer `draft-whisper` CLI with `--json`**: Automatically emits JSON when stdout is piped; passing `--json` explicitly keeps scripts unambiguous. On errors, check `code` and `hint` fields.
 5. **Diagnose and inspect before generating**: Run `draft-whisper doctor --json`, `draft-whisper configs list --json`, and `draft-whisper voices list --json` first.
-6. **One line = one sentence/take**: DraftWhisper splits scripts strictly by non-empty lines. Write concise, naturally paced spoken lines (typically 10–35 Chinese characters or 1–2 short English clauses per line) so the user can audition, tweak, or drag takes in the desktop app.
+6. **One line = one coherent narration take.** DraftWhisper splits on non-empty lines. For continuous narration, group connected sentences that should share rhythm and intonation. Split at a change of speaker, topic, delivery or fixed timing window. Keep subtitle boundaries separate and preserve their mapping to takes in the editing project. The exported duration covers the whole take.
+7. **Audition before scaling up.** When the voice or pace is undecided, use `generate --ids <id1,id2>` to try representative takes within the approved budget. Check the delivery and duration before generating the remaining pending takes. Avoid `--all` unless the entire script needs a new recording.
 
 ## Recommended CLI Workflow
 
@@ -39,6 +40,7 @@ draft-whisper projects create EP01_AI_Voiceover --api-config <id> --mode basic -
   ```
 
 ### Step 3: Import Script (with Per-Sentence Director Instructions in One Call)
+- Set a shared delivery with `projects configure --project <name> --performance-prompt "..."`. In MiMo basic mode a non-empty take instruction replaces this prompt, so include the shared direction in any override that needs it.
 - When setting MiMo `basic` mode director instructions (`styleInstruction`), prefer **`--json-stdin`** so all lines and instructions are imported or diffed in a single command:
   ```bash
   draft-whisper script import --project EP01_AI_Voiceover --json-stdin --json <<'EOF'
@@ -71,6 +73,9 @@ draft-whisper projects create EP01_AI_Voiceover --api-config <id> --mode basic -
   ```bash
   draft-whisper generate --project EP01_AI_Voiceover --out-dir ./voiceover --json
   ```
+- For live progress, replace `--json` with `--jsonl` on `generate` or `retry`. Read each line as an event. Match takes by `sentenceId` because completion order varies. The final `batch_completed` includes the results and optional export. A command-level failure emits `error`. Use `--json` for dry runs.
+- Transient failures can trigger two additional requests per take. Repeated requests may be billed even when a response is lost. Use `--no-retry` for a strict single attempt. Inspect `requestErrors` before manually retrying.
+- To check the last saved counts from another process, run `draft-whisper status --project EP01_AI_Voiceover --json`. Interrupted jobs may leave stale counts.
 - Exit codes: `0` when all targets succeed; `2` when one or more sentences fail (JSON still written to stdout); `1` on config/CLI error (with structured `code` and `hint`).
 - Retry failed lines and re-export:
   ```bash

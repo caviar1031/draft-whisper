@@ -177,6 +177,7 @@ DraftWhisper `v0.2.0` 内置统一 CLI（`crates/dw-cli`，侧车二进制 `draf
 
 - **一键安装与卸载**：打开 **设置 → CLI 与 Agent**，即可将 `draft-whisper` 安装到 `~/.local/bin/draft-whisper`（macOS）或 `%LOCALAPPDATA%\DraftWhisper\bin\draft-whisper.exe`（Windows）（或一键卸载 / 运行 `draft-whisper skill install`），并复制引导提示词。
 - **CLI 优先工作流**：支持 `doctor` 前置诊断、`script import --json-stdin` 批量导入台词与逐句导演指令、`generate --dry-run` 预检、后端自动回填 `duration`，以及通过 `export --dir` / `generate --out-dir` 直接导出编号音频与 `manifest.json` 到当前项目目录。
+- **批量配音**：连续解说可将相连的几句话放在同一行，字幕单独切分。使用 `generate --jsonl` 或 `retry --jsonl` 实时查看每段进度，使用 `status --project <项目名> --json` 查询最近保存的各状态数量。临时故障默认最多自动重试两次，可能产生额外费用。使用 `--no-retry` 可关闭自动重试。
 - **桌面端实时同步**：CLI 的变更写入共享 `dw-core` 存储，并实时通知运行中的桌面端刷新。
 - **内置 stdio MCP**：如需兼容 MCP 客户端，可直接运行 `draft-whisper mcp`（支持 `2025-03-26` / `2024-11-05`）。
 

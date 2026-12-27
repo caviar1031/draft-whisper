@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use dw_core::catalog::{get_available_audio_formats, resolve_capability};
 use dw_core::credentials;
+use dw_core::engine::BatchEvent;
 use dw_core::models::{
     AudioFormat, GenerationBatchResult, GenerationPlan, Project, ProjectConfigPatch,
     ProjectExportResult, ScriptLineInput, Sentence, SentenceStatus, TtsMode,
@@ -11,7 +12,7 @@ use dw_core::{is_desktop_app_running, DraftWhisperEngine};
 use serde_json::{json, Value};
 
 use crate::args::{parse_args, OutputFormat, ParsedArgs};
-use crate::output::{print_error, print_json};
+use crate::output::{print_error, print_json, print_line};
 
 const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 const BUNDLED_SKILL_MD: &str = include_str!("../../../skills/draft-whisper/SKILL.md");
@@ -23,7 +24,7 @@ USAGE:
   draft-whisper <command> [subcommand] [options]
 
 COMMANDS:
-  status                 Show storage paths, desktop app status, and counts
+  status                 Show app status or saved take counts with --project <name>
   doctor                 Diagnose storage writability, API keys, and readiness
   configs list           List configured TTS providers, models, and voices (no keys)
   voices list            List voice-design presets and voice-clone samples
@@ -48,6 +49,7 @@ COMMANDS:
 
 GLOBAL FLAGS:
   --json                 Output structured JSON (default when stdout is piped)
+  --jsonl                Stream generate/retry events (one JSON object per line)
   --plain                Output concise human-readable text
   -h, --help             Print help
   -V, --version          Print version
@@ -63,6 +65,7 @@ pub async fn run(engine: &DraftWhisperEngine, raw_args: &[String], format: Outpu
     match execute(engine, raw_args).await {
         Ok(Some(out)) => {
             match format {
+                OutputFormat::JsonLines => print_line(&out.json),
                 OutputFormat::Json => print_json(&out.json),
                 OutputFormat::Text => println!("{}", out.text),
             }
@@ -81,6 +84,14 @@ pub async fn execute(
     raw_args: &[String],
 ) -> Result<Option<CommandOutput>, String> {
     let parsed = parse_args(raw_args)?;
+    if parsed.has_flag("jsonl")?
+        && raw_args
+            .iter()
+            .take_while(|a| *a != "--")
+            .any(|a| matches!(a.as_str(), "--json" | "--plain"))
+    {
+        return Err("Invalid combination of --jsonl with --json or --plain".into());
+    }
 
     if parsed.version && parsed.positionals.is_empty() {
         return Ok(Some(CommandOutput {
@@ -105,7 +116,30 @@ pub async fn execute(
     match (cmd, sub) {
         ("status", None) => {
             ensure_exact_positionals(&parsed, 1)?;
-            parsed.ensure_only_flags(&[], &[])?;
+            parsed.ensure_only_flags(&["project"], &[])?;
+            if parsed.flag_str("project")?.is_some() {
+                let name = parse_project_opt(&parsed)?;
+                let project = engine.store().load_project_raw(name)?;
+                let count = |status| {
+                    project
+                        .sentences
+                        .iter()
+                        .filter(|s| s.status == status)
+                        .count()
+                };
+                let counts = json!({
+                    "pending": count(SentenceStatus::Pending),
+                    "queued": count(SentenceStatus::Queued),
+                    "generating": count(SentenceStatus::Generating),
+                    "completed": count(SentenceStatus::Completed),
+                    "failed": count(SentenceStatus::Failed),
+                });
+                return Ok(Some(CommandOutput {
+                    text: format!("{} takes: {counts}", project.sentences.len()),
+                    json: json!({"project": name, "total": project.sentences.len(), "counts": counts, "updatedAt":project.updated_at}),
+                    exit_code: 0,
+                }));
+            }
             handle_status(engine).await
         }
         ("doctor", None) => {
@@ -310,7 +344,10 @@ pub async fn execute(
         }
         ("generate", None) => {
             ensure_exact_positionals(&parsed, 1)?;
-            parsed.ensure_only_flags(&["project", "ids", "id", "out-dir"], &["all", "dry-run"])?;
+            parsed.ensure_only_flags(
+                &["project", "ids", "id", "out-dir"],
+                &["all", "dry-run", "jsonl", "no-retry"],
+            )?;
             let project = parse_project_opt(&parsed)?;
             let all = parsed.has_flag("all")?;
             let dry_run = parsed.has_flag("dry-run")?;
@@ -318,22 +355,18 @@ pub async fn execute(
             let mut ids = parsed.flag_values("ids")?;
             ids.extend(parsed.flag_values("id")?);
             let sentence_ids = if ids.is_empty() { None } else { Some(ids) };
+            if dry_run && parsed.has_flag("jsonl")? {
+                return Err("Invalid combination of --dry-run and --jsonl".into());
+            }
             if dry_run {
                 let plan = engine.plan_project_generation(project, sentence_ids, !all)?;
                 return Ok(Some(dry_run_output(&plan)));
             }
-            let result = engine
-                .generate_project_audio(project, sentence_ids, !all)
-                .await?;
-            let exported = match out_dir {
-                Some(dir) => Some(engine.export_project_audio(project, Path::new(dir))?),
-                None => None,
-            };
-            Ok(Some(batch_output(&result, exported.as_ref())))
+            run_batch(engine, &parsed, project, sentence_ids, !all, out_dir).await
         }
         ("retry", None) => {
             ensure_exact_positionals(&parsed, 1)?;
-            parsed.ensure_only_flags(&["project", "out-dir"], &[])?;
+            parsed.ensure_only_flags(&["project", "out-dir"], &["jsonl", "no-retry"])?;
             let project = parse_project_opt(&parsed)?;
             let out_dir = parsed.flag_str("out-dir")?;
             let proj = engine.get_project(project)?;
@@ -343,14 +376,7 @@ pub async fn execute(
                 .filter(|s| s.status == SentenceStatus::Failed)
                 .map(|s| s.id)
                 .collect();
-            let result = engine
-                .generate_project_audio(project, Some(failed_ids), false)
-                .await?;
-            let exported = match out_dir {
-                Some(dir) => Some(engine.export_project_audio(project, Path::new(dir))?),
-                None => None,
-            };
-            Ok(Some(batch_output(&result, exported.as_ref())))
+            run_batch(engine, &parsed, project, Some(failed_ids), false, out_dir).await
         }
         ("export", None) => {
             ensure_exact_positionals(&parsed, 1)?;
@@ -880,6 +906,108 @@ fn format_project_summary(name: Option<&str>, project: &Project) -> String {
     }
 }
 
+#[derive(Default)]
+struct BatchReport {
+    total: usize,
+    completed: usize,
+    failed: usize,
+    errors: Vec<Value>,
+}
+
+impl BatchReport {
+    fn record(
+        &mut self,
+        event: BatchEvent<'_>,
+        project: Option<&str>,
+        mut emit: impl FnMut(Value),
+    ) {
+        match event {
+            BatchEvent::BatchStarted(total) => {
+                self.total = total;
+                emit(json!({"event":"batch_started", "total":total, "project":project}));
+            }
+            BatchEvent::Started(id) => {
+                emit(json!({"event":"started", "sentenceId":id, "attempt":1}));
+            }
+            BatchEvent::RequestFailed {
+                id,
+                error,
+                attempt,
+                retry_delay,
+            } => {
+                self.errors.push(json!({
+                    "sentenceId":id, "attempt":attempt, "error":error,
+                    "retryDelayMs":retry_delay.map(|delay| delay.as_millis()),
+                }));
+                if let Some(delay) = retry_delay {
+                    emit(json!({
+                        "event":"retrying", "sentenceId":id, "attempt":attempt+1,
+                        "delayMs":delay.as_millis(), "error":error,
+                    }));
+                } else {
+                    emit(json!({
+                        "event":"request_failed", "sentenceId":id, "attempt":attempt, "error":error,
+                    }));
+                }
+            }
+            BatchEvent::Finished(item) => {
+                if item.status == SentenceStatus::Completed {
+                    self.completed += 1;
+                } else {
+                    self.failed += 1;
+                }
+                let mut row = json!(item);
+                row["event"] = json!(item.status);
+                emit(row);
+                emit(json!({
+                    "event":"progress", "completed":self.completed,
+                    "failed":self.failed, "total":self.total,
+                }));
+            }
+        }
+    }
+}
+
+async fn run_batch(
+    engine: &DraftWhisperEngine,
+    parsed: &ParsedArgs,
+    project: Option<&str>,
+    ids: Option<Vec<String>>,
+    pending_only: bool,
+    out_dir: Option<&str>,
+) -> Result<Option<CommandOutput>, String> {
+    let stream = parsed.has_flag("jsonl")?;
+    let retry = !parsed.has_flag("no-retry")?;
+    let project_name = project.map(str::to_owned);
+    let report = std::sync::Arc::new(std::sync::Mutex::new(BatchReport::default()));
+    let observer = report.clone();
+    let result = engine
+        .generate_with_progress(project, ids, pending_only, retry, move |event| {
+            // Serialize worker events and their counters together even when takes finish out of order.
+            observer
+                .lock()
+                .unwrap()
+                .record(event, project_name.as_deref(), |row| {
+                    if stream {
+                        print_line(&row);
+                    }
+                });
+        })
+        .await?;
+    let exported = out_dir
+        .map(|dir| engine.export_project_audio(project, Path::new(dir)))
+        .transpose()?;
+    let mut output = batch_output(&result, exported.as_ref());
+    let mut report = report.lock().unwrap();
+    if !report.errors.is_empty() {
+        output.json["requestErrors"] = Value::Array(std::mem::take(&mut report.errors));
+    }
+    if stream {
+        output.json["event"] = json!("batch_completed");
+    }
+    Ok(Some(output))
+}
+
 fn batch_output(
     result: &GenerationBatchResult,
     exported: Option<&ProjectExportResult>,
@@ -950,6 +1078,7 @@ fn export_output(exported: &ProjectExportResult) -> CommandOutput {
 
 fn help_for_topic(topic: Option<&str>) -> &'static str {
     match topic {
+        Some("status") => "Usage:\n  draft-whisper status [--project <name>]\n\nWith --project, show the last saved take counts. Use _default for the unnamed project.",
         Some("doctor") => {
             "Usage:\n  draft-whisper doctor\n\nChecks storage directories, desktop app sync status, and configured TTS API readiness."
         }
@@ -963,9 +1092,9 @@ fn help_for_topic(topic: Option<&str>) -> &'static str {
             "Usage:\n  draft-whisper sentence add [--project <name>] --text <str> [--style <str>] [--index <n>]\n  draft-whisper sentence update [--project <name>] --id <id> [--text <str>] [--style <str>]\n  draft-whisper sentence delete [--project <name>] --id <id>\n  draft-whisper sentence reorder [--project <name>] --ids <id1,id2,...>"
         }
         Some("generate") => {
-            "Usage:\n  draft-whisper generate [--project <name>] [--ids <id1,id2,...>] [--all] [--dry-run] [--out-dir <path>]"
+            "Usage:\n  draft-whisper generate [--project <name>] [--ids <id1,id2,...>] [--all] [--dry-run] [--out-dir <path>] [--jsonl] [--no-retry]\n\nTransient failures are retried up to twice and may incur additional charges. Use --no-retry for one attempt."
         }
-        Some("retry") => "Usage:\n  draft-whisper retry [--project <name>] [--out-dir <path>]",
+        Some("retry") => "Usage:\n  draft-whisper retry [--project <name>] [--out-dir <path>] [--jsonl] [--no-retry]\n\nTransient failures are retried up to twice and may incur additional charges. Use --no-retry for one attempt.",
         Some("export") => {
             "Usage:\n  draft-whisper export [--project <name>] --dir <path>\n\nCopies completed audio files in script order and writes manifest.json into <path>."
         }
@@ -1151,6 +1280,87 @@ mod tests {
 
             let _ = std::fs::remove_dir_all(dir);
         });
+    }
+
+    #[test]
+    fn reports_progress_in_completion_order() {
+        use dw_core::models::GenerationSentenceResult;
+        let mut report = BatchReport::default();
+        let mut rows = Vec::new();
+        let mut emit = |value| rows.push(value);
+        report.record(BatchEvent::BatchStarted(2), None, &mut emit);
+        for id in ["a", "b"] {
+            report.record(BatchEvent::Started(id), None, &mut emit);
+        }
+        for (id, status) in [
+            ("b", SentenceStatus::Completed),
+            ("a", SentenceStatus::Failed),
+        ] {
+            let item = GenerationSentenceResult {
+                sentence_id: id.to_owned(),
+                status,
+                audio_path: None,
+                duration: (id == "b").then_some(10.72),
+                error_message: None,
+            };
+            report.record(BatchEvent::Finished(&item), None, &mut emit);
+        }
+        assert_eq!(rows[3]["sentenceId"], "b");
+        assert_eq!(rows[3]["duration"], 10.72);
+        assert_eq!(rows[4]["failed"], 0);
+        assert_eq!(rows[5]["event"], "failed");
+        assert_eq!(
+            rows[6],
+            json!({"event":"progress","total":2,"completed":1,"failed":1})
+        );
+    }
+
+    #[test]
+    fn streams_empty_batches_and_reads_in_flight_counts_without_resetting_them() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (engine, dir) = temp_engine("progress");
+                for command in ["generate", "retry"] {
+                    let output = execute(&engine, &argv(&[command, "--jsonl", "--no-retry"]))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(output.json["event"], "batch_completed");
+                    assert_eq!(output.json["total"], 0);
+                }
+                for incompatible in ["--plain", "--json", "--dry-run"] {
+                    assert!(
+                        execute(&engine, &argv(&["generate", "--jsonl", incompatible]))
+                            .await
+                            .is_err()
+                    );
+                }
+                execute(&engine, &argv(&["script", "import", "--text", "one\ntwo"]))
+                    .await
+                    .unwrap();
+                engine
+                    .store()
+                    .update_project(None, |p| {
+                        p.sentences[0].status = SentenceStatus::Generating;
+                        p.sentences[1].status = SentenceStatus::Queued;
+                        Ok(())
+                    })
+                    .unwrap();
+                let status = execute(&engine, &argv(&["status", "--project", "_default"]))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(status.json["counts"]["generating"], 1);
+                assert_eq!(status.json["counts"]["queued"], 1);
+                assert_eq!(
+                    engine.store().load_project_raw(None).unwrap().sentences[1].status,
+                    SentenceStatus::Queued
+                );
+                let _ = std::fs::remove_dir_all(dir);
+            });
     }
 
     #[test]

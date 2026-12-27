@@ -22,6 +22,18 @@ use crate::storage::{now_millis, JsonStore};
 use crate::sync::{notify_running_app, CoreEvent};
 use crate::tts;
 
+pub enum BatchEvent<'a> {
+    BatchStarted(usize),
+    Started(&'a str),
+    RequestFailed {
+        id: &'a str,
+        error: &'a tts::providers::SpeechError,
+        attempt: u32,
+        retry_delay: Option<std::time::Duration>,
+    },
+    Finished(&'a GenerationSentenceResult),
+}
+
 type ActiveSentenceSet = Arc<Mutex<HashSet<(Option<String>, String)>>>;
 
 /// Unified application engine shared by both the Tauri desktop app and the `dw` CLI / MCP server.
@@ -808,6 +820,24 @@ impl DraftWhisperEngine {
         sentence_ids: Option<Vec<String>>,
         only_pending_or_failed: bool,
     ) -> Result<GenerationBatchResult, String> {
+        self.generate_with_progress(
+            project_name,
+            sentence_ids,
+            only_pending_or_failed,
+            false,
+            |_| {},
+        )
+        .await
+    }
+
+    pub async fn generate_with_progress(
+        &self,
+        project_name: Option<&str>,
+        sentence_ids: Option<Vec<String>>,
+        only_pending_or_failed: bool,
+        retry: bool,
+        progress: impl Fn(BatchEvent<'_>) + Send + Sync + 'static,
+    ) -> Result<GenerationBatchResult, String> {
         let project = self.get_project(project_name)?;
         let target_ids = generation_target_ids(
             &project.sentences,
@@ -815,6 +845,7 @@ impl DraftWhisperEngine {
             only_pending_or_failed,
         )?;
         if target_ids.is_empty() {
+            progress(BatchEvent::BatchStarted(0));
             return Ok(GenerationBatchResult {
                 project: project_name.map(str::to_string),
                 total: 0,
@@ -922,6 +953,8 @@ impl DraftWhisperEngine {
             }
             Ok(())
         })?;
+        progress(BatchEvent::BatchStarted(target_ids.len()));
+        let progress = Arc::new(progress);
         for id in &target_ids {
             self.emit(CoreEvent::GenerationProgress {
                 project: project_name.map(str::to_string),
@@ -948,7 +981,9 @@ impl DraftWhisperEngine {
             let provider = api_config.provider;
             let mode = project.mode;
 
-            handles.push(tokio::spawn(async move {
+            let observer = Arc::clone(&progress);
+            let work = async move {
+                observer(BatchEvent::Started(&id));
                 let _permit = permit;
                 let _guard = guard;
                 let sentence = match engine
@@ -995,12 +1030,21 @@ impl DraftWhisperEngine {
                     &sentence_params.performance_prompt,
                 );
 
-                match tts::generate_sentence_audio(
+                match tts::generate_with_policy(
                     engine.paths(),
                     &id,
                     &sentence.text,
                     &sentence_params,
                     proj_name_owned.as_deref(),
+                    retry,
+                    |error, attempt, retry_delay| {
+                        observer(BatchEvent::RequestFailed {
+                            id: &id,
+                            error,
+                            attempt,
+                            retry_delay,
+                        })
+                    },
                 )
                 .await
                 {
@@ -1118,6 +1162,12 @@ impl DraftWhisperEngine {
                         }
                     }
                 }
+            };
+            let observer = Arc::clone(&progress);
+            handles.push(tokio::spawn(async move {
+                let result = work.await;
+                observer(BatchEvent::Finished(&result));
+                result
             }));
         }
 

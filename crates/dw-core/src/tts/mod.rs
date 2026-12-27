@@ -59,6 +59,27 @@ pub async fn generate_sentence_audio(
     params: &TtsParams,
     project: Option<&str>,
 ) -> Result<TtsResult, String> {
+    generate_with_policy(
+        paths,
+        sentence_id,
+        text,
+        params,
+        project,
+        false,
+        |_, _, _| {},
+    )
+    .await
+}
+
+pub(crate) async fn generate_with_policy(
+    paths: &StoragePaths,
+    sentence_id: &str,
+    text: &str,
+    params: &TtsParams,
+    project: Option<&str>,
+    retry: bool,
+    on_error: impl Fn(&providers::SpeechError, u32, Option<std::time::Duration>),
+) -> Result<TtsResult, String> {
     if text.trim().is_empty() {
         return Err("Text is empty".into());
     }
@@ -90,7 +111,14 @@ pub async fn generate_sentence_audio(
     let file_path = audio_dir.join(&file_name);
 
     let voice_audio_data_uri = load_voice_clone_audio(paths, params)?;
-    let bytes = request_speech(params, text, voice_audio_data_uri.as_deref()).await?;
+    let bytes = providers::request_with_retries(
+        params,
+        text,
+        voice_audio_data_uri.as_deref(),
+        retry,
+        on_error,
+    )
+    .await?;
 
     std::fs::write(&file_path, &bytes)
         .map_err(|e| format!("Failed to write audio file: {file_path:?} -> {e}"))?;

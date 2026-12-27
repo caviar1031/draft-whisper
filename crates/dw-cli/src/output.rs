@@ -86,9 +86,19 @@ pub fn print_json<T: Serialize>(value: &T) {
     }
 }
 
+pub fn print_line(value: &serde_json::Value) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    // A detached reader must not panic a generation worker.
+    let _ = writeln!(out, "{value}").and_then(|_| out.flush());
+}
+
 pub fn print_error(format: OutputFormat, message: &str) {
     let (code, hint) = classify_error(message);
     match format {
+        OutputFormat::JsonLines => {
+            print_line(&json!({"event":"error","code":code,"error":message,"hint":hint}))
+        }
         OutputFormat::Json => {
             if let Some(hint_text) = hint {
                 print_json(&json!({
