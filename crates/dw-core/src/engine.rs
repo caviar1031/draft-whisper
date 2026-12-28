@@ -982,6 +982,7 @@ impl DraftWhisperEngine {
             let mode = project.mode;
 
             let observer = Arc::clone(&progress);
+            let finished_id = id.clone();
             let work = async move {
                 observer(BatchEvent::Started(&id));
                 let _permit = permit;
@@ -1164,17 +1165,20 @@ impl DraftWhisperEngine {
                 }
             };
             let observer = Arc::clone(&progress);
-            handles.push(tokio::spawn(async move {
-                let result = work.await;
-                observer(BatchEvent::Finished(&result));
-                result
-            }));
+            handles.push((
+                finished_id,
+                tokio::spawn(async move {
+                    let result = work.await;
+                    observer(BatchEvent::Finished(&result));
+                    result
+                }),
+            ));
         }
 
         let mut results = Vec::with_capacity(handles.len());
         let mut succeeded = 0usize;
         let mut failed = 0usize;
-        for handle in handles {
+        for (sentence_id, handle) in handles {
             match handle.await {
                 Ok(res) => {
                     if res.status == SentenceStatus::Completed {
@@ -1186,13 +1190,24 @@ impl DraftWhisperEngine {
                 }
                 Err(err) => {
                     failed += 1;
-                    results.push(GenerationSentenceResult {
-                        sentence_id: String::new(),
+                    let result = GenerationSentenceResult {
+                        sentence_id: sentence_id.clone(),
                         status: SentenceStatus::Failed,
                         audio_path: None,
                         duration: None,
                         error_message: Some(format!("Worker panicked: {err}")),
+                    };
+                    let _ = self.store.update_project(project_name, |project| {
+                        if let Some(sentence) =
+                            project.sentences.iter_mut().find(|s| s.id == sentence_id)
+                        {
+                            sentence.status = SentenceStatus::Failed;
+                            sentence.error_message = result.error_message.clone();
+                        }
+                        Ok(())
                     });
+                    progress(BatchEvent::Finished(&result));
+                    results.push(result);
                 }
             }
         }
@@ -1705,6 +1720,111 @@ mod tests {
             assert!(Path::new(&exported.items[0].audio_path).is_file());
             assert!(exported.items[0].file.starts_with("001_"));
 
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+
+    fn generation_settings(config_id: &str, base_url: String) -> Settings {
+        Settings {
+            concurrency: 1,
+            default_api_config_id: Some(config_id.into()),
+            api_configs: vec![ApiConfig {
+                id: config_id.into(),
+                name: "Fixture".into(),
+                provider: crate::models::ProviderId::Mimo,
+                base_url,
+                created_at: 1,
+                capabilities: crate::models::CapabilityMappings {
+                    basic: crate::models::CapabilityMapping {
+                        enabled: true,
+                        model_id: "mimo-v2.5-tts".into(),
+                        format_tests: Default::default(),
+                    },
+                    voice_design: crate::models::CapabilityMapping {
+                        enabled: false,
+                        model_id: String::new(),
+                        format_tests: Default::default(),
+                    },
+                    voice_clone: crate::models::CapabilityMapping {
+                        enabled: false,
+                        model_id: String::new(),
+                        format_tests: Default::default(),
+                    },
+                },
+                voices: vec![crate::models::ApiVoice {
+                    id: "Mia".into(),
+                    name: "Mia".into(),
+                }],
+            }],
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn worker_panic_emits_failed_finished_event() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (engine, dir) = temp_engine("panic-finished");
+            let config_id = format!("cfg-panic-{}", uuid::Uuid::new_v4().simple());
+            engine
+                .store
+                .save_settings(generation_settings(
+                    &config_id,
+                    "http://127.0.0.1:1/unused".into(),
+                ))
+                .unwrap();
+            credentials::save_api_key(&config_id, "fixture-key").unwrap();
+            engine.create_project("PanicDemo", None).await.unwrap();
+            engine
+                .configure_project(
+                    Some("PanicDemo"),
+                    ProjectConfigPatch {
+                        api_config_id: Some(Some(config_id.clone())),
+                        mode: None,
+                        output_format: None,
+                        voice: Some("Mia".into()),
+                        voice_design_preset_id: None,
+                        voice_design_prompt: None,
+                        voice_clone_sample_id: None,
+                        voice_clone_path: None,
+                        performance_prompt: None,
+                    },
+                )
+                .await
+                .unwrap();
+            let project = engine
+                .import_script(Some("PanicDemo"), "panic take", false)
+                .await
+                .unwrap();
+            let sentence_id = project.sentences[0].id.clone();
+            let finished = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let finished_events = std::sync::Arc::clone(&finished);
+            let result = engine
+                .generate_with_progress(Some("PanicDemo"), None, false, false, move |event| {
+                    match event {
+                        BatchEvent::Started(_) => panic!("worker boom"),
+                        BatchEvent::Finished(item) => {
+                            finished_events
+                                .lock()
+                                .unwrap()
+                                .push((item.sentence_id.clone(), item.status));
+                        }
+                        BatchEvent::BatchStarted(_) | BatchEvent::RequestFailed { .. } => {}
+                    }
+                })
+                .await
+                .unwrap();
+            assert_eq!(result.failed, 1);
+            assert_eq!(result.succeeded, 0);
+            assert_eq!(result.results[0].sentence_id, sentence_id);
+            assert_eq!(
+                finished.lock().unwrap().as_slice(),
+                [(sentence_id, SentenceStatus::Failed)]
+            );
+            let _ = credentials::delete_api_key(&config_id);
             let _ = std::fs::remove_dir_all(dir);
         });
     }

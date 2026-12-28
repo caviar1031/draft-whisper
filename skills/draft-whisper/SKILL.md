@@ -73,7 +73,7 @@ draft-whisper projects create EP01_AI_Voiceover --api-config <id> --mode basic -
   ```bash
   draft-whisper generate --project EP01_AI_Voiceover --out-dir ./voiceover --json
   ```
-- For live progress, replace `--json` with `--jsonl` on `generate` or `retry`. Read each line as an event. Match takes by `sentenceId` because completion order varies. The final `batch_completed` includes the results and optional export. A command-level failure emits `error`. Use `--json` for dry runs.
+- For live progress, replace `--json` with `--jsonl` on `generate` or `retry`. Read each line as an event. Match takes by `sentenceId` because completion order varies. The final `batch_completed` includes the results, `requestErrors` when any attempt failed, and optional export. If `--out-dir` export fails after generation, `batch_completed` still includes those results and `requestErrors`, plus `exportError`. A command-level failure before or outside the batch emits `error`. Use `--json` for dry runs.
 - Transient failures can trigger two additional requests per take. Repeated requests may be billed even when a response is lost. Use `--no-retry` for a strict single attempt. Inspect `requestErrors` before manually retrying.
 - To check the last saved counts from another process, run `draft-whisper status --project EP01_AI_Voiceover --json`. Interrupted jobs may leave stale counts.
 - Exit codes: `0` when all targets succeed; `2` when one or more sentences fail (JSON still written to stdout); `1` on config/CLI error (with structured `code` and `hint`).

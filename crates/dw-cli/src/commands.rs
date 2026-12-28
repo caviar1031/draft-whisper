@@ -994,13 +994,24 @@ async fn run_batch(
                 });
         })
         .await?;
-    let exported = out_dir
-        .map(|dir| engine.export_project_audio(project, Path::new(dir)))
-        .transpose()?;
-    let mut output = batch_output(&result, exported.as_ref());
+    let export_result = out_dir.map(|dir| engine.export_project_audio(project, Path::new(dir)));
+    let exported = match &export_result {
+        Some(Ok(exported)) => Some(exported),
+        _ => None,
+    };
+    let mut output = batch_output(&result, exported);
     let mut report = report.lock().unwrap();
     if !report.errors.is_empty() {
         output.json["requestErrors"] = Value::Array(std::mem::take(&mut report.errors));
+    }
+    if let Some(Err(export_error)) = export_result {
+        // Generation already finished and streamed. Keep requestErrors on the
+        // batch payload so a later export failure cannot drop them.
+        output.json["exportError"] = json!(export_error);
+        output.exit_code = 1;
+        output
+            .text
+            .push_str(&format!("\nExport failed: {export_error}"));
     }
     if stream {
         output.json["event"] = json!("batch_completed");
@@ -1486,5 +1497,313 @@ mod tests {
 
             let _ = std::fs::remove_dir_all(dir);
         });
+    }
+
+    fn mimo_audio_body() -> String {
+        serde_json::json!({"choices":[{"message":{"audio":{"data":"UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA=="}}}]})
+            .to_string()
+    }
+
+    struct FixtureServer {
+        base_url: String,
+        accepts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FixtureServer {
+        fn start(responses: Vec<(u16, String)>) -> Self {
+            use std::io::{BufRead, BufReader, Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let accept_count = std::sync::Arc::clone(&accepts);
+            let stop_flag = std::sync::Arc::clone(&stop);
+            let thread = std::thread::spawn(move || {
+                let mut remaining = responses.into_iter();
+                while !stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut socket, _)) => {
+                            accept_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let Some((status, body)) = remaining.next() else {
+                                break;
+                            };
+                            let mut reader = BufReader::new(&socket);
+                            let mut length = 0;
+                            for line in reader.by_ref().lines() {
+                                let line = line.unwrap();
+                                if line.is_empty() {
+                                    break;
+                                }
+                                if let Some(size) =
+                                    line.to_lowercase().strip_prefix("content-length: ")
+                                {
+                                    length = size.parse().unwrap();
+                                }
+                            }
+                            reader.read_exact(&mut vec![0; length]).unwrap();
+                            write!(
+                                socket,
+                                "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .unwrap();
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                base_url: format!("http://{addr}"),
+                accepts,
+                stop,
+                thread: Some(thread),
+            }
+        }
+    }
+
+    impl Drop for FixtureServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    async fn setup_generation_project(
+        engine: &DraftWhisperEngine,
+        config_id: &str,
+        base_url: &str,
+        script: &str,
+    ) {
+        engine
+            .store()
+            .save_settings(dw_core::models::Settings {
+                concurrency: 1,
+                default_api_config_id: Some(config_id.into()),
+                api_configs: vec![dw_core::models::ApiConfig {
+                    id: config_id.into(),
+                    name: "Fixture".into(),
+                    provider: dw_core::models::ProviderId::Mimo,
+                    base_url: base_url.into(),
+                    created_at: 1,
+                    capabilities: dw_core::models::CapabilityMappings {
+                        basic: dw_core::models::CapabilityMapping {
+                            enabled: true,
+                            model_id: "mimo-v2.5-tts".into(),
+                            format_tests: Default::default(),
+                        },
+                        voice_design: dw_core::models::CapabilityMapping {
+                            enabled: false,
+                            model_id: String::new(),
+                            format_tests: Default::default(),
+                        },
+                        voice_clone: dw_core::models::CapabilityMapping {
+                            enabled: false,
+                            model_id: String::new(),
+                            format_tests: Default::default(),
+                        },
+                    },
+                    voices: vec![dw_core::models::ApiVoice {
+                        id: "Mia".into(),
+                        name: "Mia".into(),
+                    }],
+                }],
+                ..dw_core::models::Settings::default()
+            })
+            .unwrap();
+        dw_core::credentials::save_api_key(config_id, "fixture-key").unwrap();
+        engine.create_project("CliGen", None).await.unwrap();
+        engine
+            .configure_project(
+                Some("CliGen"),
+                ProjectConfigPatch {
+                    api_config_id: Some(Some(config_id.into())),
+                    mode: None,
+                    output_format: None,
+                    voice: Some("Mia".into()),
+                    voice_design_preset_id: None,
+                    voice_design_prompt: None,
+                    voice_clone_sample_id: None,
+                    voice_clone_path: None,
+                    performance_prompt: None,
+                },
+            )
+            .await
+            .unwrap();
+        engine
+            .import_script(Some("CliGen"), script, false)
+            .await
+            .unwrap();
+    }
+
+    fn assert_redacted(text: &str) {
+        for leak in [
+            "fixture-key",
+            "127.0.0.1",
+            "http://",
+            "private-secret",
+            "private payload",
+        ] {
+            assert!(
+                !text.to_ascii_lowercase().contains(leak),
+                "leaked {leak:?} in {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn generate_no_retry_uses_one_attempt_and_exits_2_on_failure() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (engine, dir) = temp_engine("cli-no-retry");
+                let server = FixtureServer::start(vec![(200, String::new())]);
+                let config_id = format!("cfg-cli-{}", uuid_like());
+                setup_generation_project(&engine, &config_id, &server.base_url, "one").await;
+                let output = execute(
+                    &engine,
+                    &argv(&["generate", "--project", "CliGen", "--json", "--no-retry"]),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(output.exit_code, 2);
+                assert_eq!(output.json["failed"], 1);
+                assert_eq!(server.accepts.load(std::sync::atomic::Ordering::SeqCst), 1);
+                let errors = output.json["requestErrors"].as_array().unwrap();
+                assert_eq!(errors.len(), 1);
+                assert_eq!(errors[0]["attempt"], 1);
+                let _ = dw_core::credentials::delete_api_key(&config_id);
+                let _ = std::fs::remove_dir_all(dir);
+            });
+    }
+
+    #[test]
+    fn generate_partial_failure_exits_2_through_cli_engine_path() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (engine, dir) = temp_engine("cli-partial");
+                let server = FixtureServer::start(vec![
+                    (200, mimo_audio_body()),
+                    (401, r#"{"error":"private payload"}"#.into()),
+                ]);
+                let config_id = format!("cfg-partial-{}", uuid_like());
+                setup_generation_project(&engine, &config_id, &server.base_url, "one\ntwo").await;
+                let exit = run(
+                    &engine,
+                    &argv(&["generate", "--project", "CliGen", "--json", "--no-retry"]),
+                    crate::args::OutputFormat::Json,
+                )
+                .await;
+                assert_eq!(exit, 2);
+                let stored = engine.get_project(Some("CliGen")).unwrap();
+                let completed = stored
+                    .sentences
+                    .iter()
+                    .filter(|s| s.status == SentenceStatus::Completed)
+                    .count();
+                let failed = stored
+                    .sentences
+                    .iter()
+                    .filter(|s| s.status == SentenceStatus::Failed)
+                    .count();
+                assert_eq!((completed, failed), (1, 1));
+                let _ = dw_core::credentials::delete_api_key(&config_id);
+                let _ = std::fs::remove_dir_all(dir);
+            });
+    }
+
+    #[test]
+    fn jsonl_export_failure_keeps_request_errors() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (engine, dir) = temp_engine("cli-export-fail");
+                std::fs::create_dir_all(&dir).unwrap();
+                let server =
+                    FixtureServer::start(vec![(401, r#"{"error":"private payload"}"#.into())]);
+                let config_id = format!("cfg-export-{}", uuid_like());
+                setup_generation_project(&engine, &config_id, &server.base_url, "one").await;
+                let blocked = dir.join("not-a-directory");
+                std::fs::write(&blocked, b"nope").unwrap();
+                let output = execute(
+                    &engine,
+                    &argv(&[
+                        "generate",
+                        "--project",
+                        "CliGen",
+                        "--jsonl",
+                        "--no-retry",
+                        "--out-dir",
+                        blocked.to_str().unwrap(),
+                    ]),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(output.exit_code, 1);
+                assert_eq!(output.json["event"], "batch_completed");
+                assert_eq!(output.json["failed"], 1);
+                assert!(!output.json["exportError"].as_str().unwrap().is_empty());
+                let encoded = output.json.to_string();
+                assert!(encoded.contains("requestErrors"));
+                assert_redacted(&encoded);
+                let _ = dw_core::credentials::delete_api_key(&config_id);
+                let _ = std::fs::remove_dir_all(dir);
+            });
+    }
+
+    #[test]
+    fn generate_redacts_transport_urls_in_request_errors() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (engine, dir) = temp_engine("cli-redact");
+                let config_id = format!("cfg-redact-{}", uuid_like());
+                setup_generation_project(
+                    &engine,
+                    &config_id,
+                    "http://127.0.0.1:1/private-secret-path",
+                    "one",
+                )
+                .await;
+                let output = execute(
+                    &engine,
+                    &argv(&["generate", "--project", "CliGen", "--json", "--no-retry"]),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(output.exit_code, 2);
+                let encoded = output.json.to_string();
+                assert_redacted(&encoded);
+                assert!(!encoded.contains("private-secret-path"));
+                let _ = dw_core::credentials::delete_api_key(&config_id);
+                let _ = std::fs::remove_dir_all(dir);
+            });
+    }
+
+    fn uuid_like() -> String {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+            .to_string()
     }
 }
