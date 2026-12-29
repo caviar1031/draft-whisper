@@ -1,4 +1,10 @@
 @layer components {
+  .dw-import-count {
+    font-size: 12px;
+    color: var(--text-400);
+    white-space: nowrap;
+  }
+
   /* ===== Script Editor (unified Import + Edit) ===== */
   .dw-script-editor {
     position: fixed;

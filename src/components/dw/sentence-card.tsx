@@ -1,12 +1,9 @@
 import {
-  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   CirclePause,
-  Copy,
-  FolderOpen,
   GripVertical,
   Pencil,
   PlayCircle,
@@ -15,10 +12,10 @@ import {
   TriangleAlert,
 } from "kubai-icons-react/line"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 import { useNativeFileDrag } from "@/hooks/use-native-file-drag"
 import { copyAudioToClipboard, showInFinder } from "@/services/audio"
+import { popupNativeMenu } from "@/services/native-menu"
 import type { Sentence } from "@/types/sentence"
 import type { SentenceEditTarget } from "@/utils/director-mode"
 import { keyboardShortcutLabels } from "@/utils/keyboard-shortcuts"
@@ -68,8 +65,8 @@ export function SentenceCard({
   generationDisabledReason,
 }: SentenceCardProps) {
   const { t } = useTranslation()
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null)
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle")
+  const [copied, setCopied] = useState(false)
+  const copyTimer = useRef<number | undefined>(undefined)
   const [actionError, setActionError] = useState<string | null>(null)
   const cardRef = useRef<HTMLDivElement>(null)
 
@@ -87,48 +84,39 @@ export function SentenceCard({
     onClearError: clearActionError,
   })
 
-  const handleContextMenu = useCallback(
-    (e: React.MouseEvent) => {
-      if (view !== "ready" || !sentence.audioPath) return
-      e.preventDefault()
-      e.stopPropagation()
-      setContextMenu({ x: e.clientX, y: e.clientY })
-      setCopyState("idle")
-    },
-    [view, sentence.audioPath],
-  )
+  useEffect(() => () => window.clearTimeout(copyTimer.current), [])
 
-  const handleCopy = useCallback(async () => {
-    if (!sentence.audioPath) return
-    try {
-      await copyAudioToClipboard(sentence.audioPath)
-      setCopyState("copied")
-      setActionError(null)
-    } catch (error) {
-      setCopyState("error")
+  function handleContextMenu(event: React.MouseEvent) {
+    const path = sentence.audioPath
+    if (view !== "ready" || !path) return
+    event.preventDefault()
+    event.stopPropagation()
+    setCopied(false)
+
+    function reportError(error: unknown) {
       setActionError(error instanceof Error ? error.message : String(error))
     }
-    setTimeout(() => setContextMenu(null), 600)
-  }, [sentence.audioPath])
 
-  const handleShowInFinder = useCallback(async () => {
-    if (!sentence.audioPath) return
-    try {
-      await showInFinder(sentence.audioPath)
-      setActionError(null)
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : String(error))
-    }
-    setContextMenu(null)
-  }, [sentence.audioPath])
-
-  // 点击外部关闭菜单
-  useEffect(() => {
-    if (!contextMenu) return
-    const close = () => setContextMenu(null)
-    document.addEventListener("click", close)
-    return () => document.removeEventListener("click", close)
-  }, [contextMenu])
+    void popupNativeMenu([
+      {
+        text: t("sentence.copyAudio"),
+        action: () => {
+          void copyAudioToClipboard(path).then(() => {
+            clearActionError()
+            setCopied(true)
+            window.clearTimeout(copyTimer.current)
+            copyTimer.current = window.setTimeout(() => setCopied(false), 1500)
+          }, reportError)
+        },
+      },
+      {
+        text: t(isWindows ? "sentence.showExplorer" : "sentence.showFinder"),
+        action: () => {
+          void showInFinder(path).then(clearActionError, reportError)
+        },
+      },
+    ]).catch(reportError)
+  }
 
   const cardClassName = [
     "dw-sentence-card",
@@ -195,39 +183,6 @@ export function SentenceCard({
         <GripVertical size={16} strokeWidth={2} trigger="auto" />
       </div>
 
-      {contextMenu &&
-        createPortal(
-          <div
-            className="dw-context-menu"
-            role="menu"
-            style={{ left: contextMenu.x, top: contextMenu.y }}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.key === "Escape" && setContextMenu(null)}
-          >
-            <button type="button" className="dw-context-item" onClick={() => void handleCopy()}>
-              {copyState === "copied" ? (
-                <Check
-                  size={14}
-                  strokeWidth={2}
-                  trigger="auto"
-                  style={{ color: "var(--state-success)" }}
-                />
-              ) : (
-                <Copy size={14} strokeWidth={2} trigger="auto" />
-              )}
-              {t(copyState === "copied" ? "sentence.copied" : "sentence.copyAudio")}
-            </button>
-            <button
-              type="button"
-              className="dw-context-item"
-              onClick={() => void handleShowInFinder()}
-            >
-              <FolderOpen size={14} strokeWidth={2} trigger="auto" />
-              {t(isWindows ? "sentence.showExplorer" : "sentence.showFinder")}
-            </button>
-          </div>,
-          document.body,
-        )}
       <div className="dw-sentence-body">
         <div className={`dw-sentence-text${view === "queued" ? " dw-sentence-text--muted" : ""}`}>
           {sentence.text}
@@ -235,6 +190,7 @@ export function SentenceCard({
         <div className="dw-sentence-meta">
           <span className={statusDotClass} />
           <span className={statusTextClass}>{statusLabel}</span>
+          {view === "ready" && copied && <span role="status">{t("sentence.copied")}</span>}
           {directorInstructionAvailable && (sentence.styleInstruction ?? "").trim().length > 0 && (
             <span
               className="dw-style-instruction-indicator"
