@@ -94,6 +94,7 @@ export function SentenceCard({
     setCopied(false)
 
     function reportError(error: unknown) {
+      if (!cardRef.current) return
       setActionError(error instanceof Error ? error.message : String(error))
     }
 
@@ -102,6 +103,7 @@ export function SentenceCard({
         text: t("sentence.copyAudio"),
         action: () => {
           void copyAudioToClipboard(path).then(() => {
+            if (!cardRef.current) return
             clearActionError()
             setCopied(true)
             window.clearTimeout(copyTimer.current)
@@ -112,7 +114,9 @@ export function SentenceCard({
       {
         text: t(isWindows ? "sentence.showExplorer" : "sentence.showFinder"),
         action: () => {
-          void showInFinder(path).then(clearActionError, reportError)
+          void showInFinder(path).then(() => {
+            if (cardRef.current) clearActionError()
+          }, reportError)
         },
       },
     ]).catch(reportError)
@@ -190,7 +194,11 @@ export function SentenceCard({
         <div className="dw-sentence-meta">
           <span className={statusDotClass} />
           <span className={statusTextClass}>{statusLabel}</span>
-          {view === "ready" && copied && <span role="status">{t("sentence.copied")}</span>}
+          {view === "ready" && copied && (
+            <span className={statusTextClass} role="status">
+              {t("sentence.copied")}
+            </span>
+          )}
           {directorInstructionAvailable && (sentence.styleInstruction ?? "").trim().length > 0 && (
             <span
               className="dw-style-instruction-indicator"

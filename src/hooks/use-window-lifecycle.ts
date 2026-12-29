@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window"
 import { useCallback, useEffect, useRef, useState } from "react"
 import i18n from "@/i18n"
 import { readAudioAsUrl } from "@/services/audio"
+import { disposeNativeMenu } from "@/services/native-menu"
 import { flushCurrentProject } from "@/stores/project-store"
 import type { Sentence } from "@/types/sentence"
 import type { LanguagePreference, ThemePreference } from "@/types/settings"
@@ -57,7 +58,7 @@ export function useWindowLifecycle({
           if (closingRef.current) return
           closingRef.current = true
           try {
-            await flushCurrentProject()
+            await Promise.all([flushCurrentProject(), disposeNativeMenu()])
           } finally {
             try {
               await win.hide()
@@ -72,7 +73,7 @@ export function useWindowLifecycle({
         event.preventDefault()
         closingRef.current = true
         try {
-          await flushCurrentProject()
+          await Promise.all([flushCurrentProject(), disposeNativeMenu()])
         } finally {
           try {
             await win.destroy()
