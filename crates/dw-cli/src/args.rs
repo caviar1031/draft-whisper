@@ -3,6 +3,7 @@ use std::io::IsTerminal;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutputFormat {
     Json,
+    JsonLines,
     Text,
 }
 
@@ -90,6 +91,9 @@ fn detect_output_format_with_tty(raw_args: &[String], is_tty: bool) -> OutputFor
         if arg == "--" {
             break;
         }
+        if arg == "--jsonl" {
+            return OutputFormat::JsonLines;
+        }
         if arg == "--json" {
             explicit = Some(OutputFormat::Json);
         } else if arg == "--plain" {
@@ -147,7 +151,10 @@ pub fn parse_args(raw_args: &[String]) -> Result<ParsedArgs, String> {
                 continue;
             }
             // Boolean flags that never consume a following token.
-            if matches!(long, "replace" | "stdin" | "all" | "dry-run" | "json-stdin") {
+            if matches!(
+                long,
+                "jsonl" | "no-retry" | "replace" | "stdin" | "all" | "dry-run" | "json-stdin"
+            ) {
                 parsed.flags.push((long.to_string(), None));
                 i += 1;
                 continue;

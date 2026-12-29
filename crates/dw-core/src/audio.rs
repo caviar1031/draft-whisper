@@ -63,6 +63,48 @@ pub fn validate_generated_audio(format: &str, bytes: &[u8]) -> Result<(), String
     Ok(())
 }
 
+/// True when a payload looks like WAV audio that was cut off in transit.
+/// Complete but non-WAV bodies, including HTML or JSON, return false.
+pub fn is_truncated_audio(format: &str, bytes: &[u8]) -> bool {
+    format == "wav" && wav_is_truncated(bytes)
+}
+
+fn wav_is_truncated(bytes: &[u8]) -> bool {
+    if bytes.len() < 4 || &bytes[0..4] != b"RIFF" {
+        return false;
+    }
+    if bytes.len() < 12 {
+        return true;
+    }
+    if &bytes[8..12] != b"WAVE" {
+        return false;
+    }
+    let riff_size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    if bytes.len() < 8 + riff_size {
+        return true;
+    }
+
+    let mut offset = 12usize;
+    let mut saw_fmt = false;
+    let mut saw_data = false;
+    while offset + 8 <= bytes.len() {
+        let chunk_id = &bytes[offset..offset + 4];
+        let chunk_size =
+            u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
+        let data_start = offset + 8;
+        if data_start + chunk_size > bytes.len() {
+            return true;
+        }
+        if chunk_id == b"fmt " {
+            saw_fmt = true;
+        } else if chunk_id == b"data" {
+            saw_data = true;
+        }
+        offset = data_start + chunk_size + (chunk_size % 2);
+    }
+    offset < bytes.len() || !saw_fmt || !saw_data
+}
+
 pub fn validate_raw_audio_response(
     format: &str,
     content_type: Option<&str>,
@@ -365,6 +407,36 @@ mod tests {
     fn rejects_non_audio_generated_responses() {
         assert!(validate_generated_audio("wav", b"<!DOCTYPE html>").is_err());
         assert!(validate_raw_audio_response("mp3", Some("text/html"), b"not-audio").is_err());
+        assert!(!is_truncated_audio("wav", b"<!DOCTYPE html>"));
+        assert!(!is_truncated_audio("mp3", b"ID3"));
+    }
+
+    #[test]
+    fn detects_truncated_wav_headers_and_chunks() {
+        let data_size = 16u32;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_size).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8_000u32.to_le_bytes());
+        wav.extend_from_slice(&16_000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_size.to_le_bytes());
+        wav.resize(wav.len() + data_size as usize, 0);
+        assert!(!is_truncated_audio("wav", &wav));
+        assert!(validate_generated_audio("wav", &wav).is_ok());
+
+        assert!(is_truncated_audio("wav", b"RIFF"));
+        assert!(is_truncated_audio("wav", &wav[..20]));
+        let mut short_chunk = wav.clone();
+        short_chunk.truncate(wav.len() - 4);
+        assert!(is_truncated_audio("wav", &short_chunk));
+        assert!(validate_generated_audio("wav", &short_chunk).is_err());
     }
 
     #[test]

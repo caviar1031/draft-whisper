@@ -128,19 +128,92 @@ fn delete_credential_account(account: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "windows")),
+    not(any(test, feature = "test-support"))
+))]
 fn load_credential_account(_account: &str) -> Result<Option<String>, String> {
     Err("Secure API key storage is not supported on this platform".into())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "windows")),
+    not(any(test, feature = "test-support"))
+))]
 fn save_credential_account(_account: &str, _api_key: &str) -> Result<(), String> {
     Err("Secure API key storage is not supported on this platform".into())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "windows")),
+    not(any(test, feature = "test-support"))
+))]
 fn delete_credential_account(_account: &str) -> Result<(), String> {
     Err("Secure API key storage is not supported on this platform".into())
+}
+
+// Linux and other hosts have no Keychain/Credential Manager. Tests keep keys in
+// process memory so CLI and engine generation can run against local fixtures.
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "windows")),
+    any(test, feature = "test-support")
+))]
+mod memory_credentials {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    fn store() -> &'static Mutex<HashMap<String, String>> {
+        static STORE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+        STORE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub fn load(account: &str) -> Result<Option<String>, String> {
+        Ok(store()
+            .lock()
+            .map_err(|_| "Failed to lock in-memory credential store".to_string())?
+            .get(account)
+            .cloned())
+    }
+
+    pub fn save(account: &str, api_key: &str) -> Result<(), String> {
+        store()
+            .lock()
+            .map_err(|_| "Failed to lock in-memory credential store".to_string())?
+            .insert(account.to_string(), api_key.to_string());
+        Ok(())
+    }
+
+    pub fn delete(account: &str) -> Result<(), String> {
+        store()
+            .lock()
+            .map_err(|_| "Failed to lock in-memory credential store".to_string())?
+            .remove(account);
+        Ok(())
+    }
+}
+
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "windows")),
+    any(test, feature = "test-support")
+))]
+fn load_credential_account(account: &str) -> Result<Option<String>, String> {
+    memory_credentials::load(account)
+}
+
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "windows")),
+    any(test, feature = "test-support")
+))]
+fn save_credential_account(account: &str, api_key: &str) -> Result<(), String> {
+    memory_credentials::save(account, api_key)
+}
+
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "windows")),
+    any(test, feature = "test-support")
+))]
+fn delete_credential_account(account: &str) -> Result<(), String> {
+    memory_credentials::delete(account)
 }
 
 pub fn save_api_key(config_id: &str, api_key: &str) -> Result<(), String> {

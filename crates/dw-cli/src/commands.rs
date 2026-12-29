@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use dw_core::catalog::{get_available_audio_formats, resolve_capability};
 use dw_core::credentials;
+use dw_core::engine::BatchEvent;
 use dw_core::models::{
     AudioFormat, GenerationBatchResult, GenerationPlan, Project, ProjectConfigPatch,
     ProjectExportResult, ScriptLineInput, Sentence, SentenceStatus, TtsMode,
@@ -11,7 +12,7 @@ use dw_core::{is_desktop_app_running, DraftWhisperEngine};
 use serde_json::{json, Value};
 
 use crate::args::{parse_args, OutputFormat, ParsedArgs};
-use crate::output::{print_error, print_json};
+use crate::output::{print_error, print_json, print_line};
 
 const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 const BUNDLED_SKILL_MD: &str = include_str!("../../../skills/draft-whisper/SKILL.md");
@@ -23,7 +24,7 @@ USAGE:
   draft-whisper <command> [subcommand] [options]
 
 COMMANDS:
-  status                 Show storage paths, desktop app status, and counts
+  status                 Show app status or saved take counts with --project <name>
   doctor                 Diagnose storage writability, API keys, and readiness
   configs list           List configured TTS providers, models, and voices (no keys)
   voices list            List voice-design presets and voice-clone samples
@@ -48,6 +49,7 @@ COMMANDS:
 
 GLOBAL FLAGS:
   --json                 Output structured JSON (default when stdout is piped)
+  --jsonl                Stream generate/retry events (one JSON object per line)
   --plain                Output concise human-readable text
   -h, --help             Print help
   -V, --version          Print version
@@ -63,6 +65,7 @@ pub async fn run(engine: &DraftWhisperEngine, raw_args: &[String], format: Outpu
     match execute(engine, raw_args).await {
         Ok(Some(out)) => {
             match format {
+                OutputFormat::JsonLines => print_line(&out.json),
                 OutputFormat::Json => print_json(&out.json),
                 OutputFormat::Text => println!("{}", out.text),
             }
@@ -81,6 +84,14 @@ pub async fn execute(
     raw_args: &[String],
 ) -> Result<Option<CommandOutput>, String> {
     let parsed = parse_args(raw_args)?;
+    if parsed.has_flag("jsonl")?
+        && raw_args
+            .iter()
+            .take_while(|a| *a != "--")
+            .any(|a| matches!(a.as_str(), "--json" | "--plain"))
+    {
+        return Err("Invalid combination of --jsonl with --json or --plain".into());
+    }
 
     if parsed.version && parsed.positionals.is_empty() {
         return Ok(Some(CommandOutput {
@@ -105,7 +116,30 @@ pub async fn execute(
     match (cmd, sub) {
         ("status", None) => {
             ensure_exact_positionals(&parsed, 1)?;
-            parsed.ensure_only_flags(&[], &[])?;
+            parsed.ensure_only_flags(&["project"], &[])?;
+            if parsed.flag_str("project")?.is_some() {
+                let name = parse_project_opt(&parsed)?;
+                let project = engine.store().load_project_raw(name)?;
+                let count = |status| {
+                    project
+                        .sentences
+                        .iter()
+                        .filter(|s| s.status == status)
+                        .count()
+                };
+                let counts = json!({
+                    "pending": count(SentenceStatus::Pending),
+                    "queued": count(SentenceStatus::Queued),
+                    "generating": count(SentenceStatus::Generating),
+                    "completed": count(SentenceStatus::Completed),
+                    "failed": count(SentenceStatus::Failed),
+                });
+                return Ok(Some(CommandOutput {
+                    text: format!("{} takes: {counts}", project.sentences.len()),
+                    json: json!({"project": name, "total": project.sentences.len(), "counts": counts, "updatedAt":project.updated_at}),
+                    exit_code: 0,
+                }));
+            }
             handle_status(engine).await
         }
         ("doctor", None) => {
@@ -310,7 +344,10 @@ pub async fn execute(
         }
         ("generate", None) => {
             ensure_exact_positionals(&parsed, 1)?;
-            parsed.ensure_only_flags(&["project", "ids", "id", "out-dir"], &["all", "dry-run"])?;
+            parsed.ensure_only_flags(
+                &["project", "ids", "id", "out-dir"],
+                &["all", "dry-run", "jsonl", "no-retry"],
+            )?;
             let project = parse_project_opt(&parsed)?;
             let all = parsed.has_flag("all")?;
             let dry_run = parsed.has_flag("dry-run")?;
@@ -318,22 +355,18 @@ pub async fn execute(
             let mut ids = parsed.flag_values("ids")?;
             ids.extend(parsed.flag_values("id")?);
             let sentence_ids = if ids.is_empty() { None } else { Some(ids) };
+            if dry_run && parsed.has_flag("jsonl")? {
+                return Err("Invalid combination of --dry-run and --jsonl".into());
+            }
             if dry_run {
                 let plan = engine.plan_project_generation(project, sentence_ids, !all)?;
                 return Ok(Some(dry_run_output(&plan)));
             }
-            let result = engine
-                .generate_project_audio(project, sentence_ids, !all)
-                .await?;
-            let exported = match out_dir {
-                Some(dir) => Some(engine.export_project_audio(project, Path::new(dir))?),
-                None => None,
-            };
-            Ok(Some(batch_output(&result, exported.as_ref())))
+            run_batch(engine, &parsed, project, sentence_ids, !all, out_dir).await
         }
         ("retry", None) => {
             ensure_exact_positionals(&parsed, 1)?;
-            parsed.ensure_only_flags(&["project", "out-dir"], &[])?;
+            parsed.ensure_only_flags(&["project", "out-dir"], &["jsonl", "no-retry"])?;
             let project = parse_project_opt(&parsed)?;
             let out_dir = parsed.flag_str("out-dir")?;
             let proj = engine.get_project(project)?;
@@ -343,14 +376,7 @@ pub async fn execute(
                 .filter(|s| s.status == SentenceStatus::Failed)
                 .map(|s| s.id)
                 .collect();
-            let result = engine
-                .generate_project_audio(project, Some(failed_ids), false)
-                .await?;
-            let exported = match out_dir {
-                Some(dir) => Some(engine.export_project_audio(project, Path::new(dir))?),
-                None => None,
-            };
-            Ok(Some(batch_output(&result, exported.as_ref())))
+            run_batch(engine, &parsed, project, Some(failed_ids), false, out_dir).await
         }
         ("export", None) => {
             ensure_exact_positionals(&parsed, 1)?;
@@ -880,6 +906,119 @@ fn format_project_summary(name: Option<&str>, project: &Project) -> String {
     }
 }
 
+#[derive(Default)]
+struct BatchReport {
+    total: usize,
+    completed: usize,
+    failed: usize,
+    errors: Vec<Value>,
+}
+
+impl BatchReport {
+    fn record(
+        &mut self,
+        event: BatchEvent<'_>,
+        project: Option<&str>,
+        mut emit: impl FnMut(Value),
+    ) {
+        match event {
+            BatchEvent::BatchStarted(total) => {
+                self.total = total;
+                emit(json!({"event":"batch_started", "total":total, "project":project}));
+            }
+            BatchEvent::Started(id) => {
+                emit(json!({"event":"started", "sentenceId":id, "attempt":1}));
+            }
+            BatchEvent::RequestFailed {
+                id,
+                error,
+                attempt,
+                retry_delay,
+            } => {
+                self.errors.push(json!({
+                    "sentenceId":id, "attempt":attempt, "error":error,
+                    "retryDelayMs":retry_delay.map(|delay| delay.as_millis()),
+                }));
+                if let Some(delay) = retry_delay {
+                    emit(json!({
+                        "event":"retrying", "sentenceId":id, "attempt":attempt+1,
+                        "delayMs":delay.as_millis(), "error":error,
+                    }));
+                } else {
+                    emit(json!({
+                        "event":"request_failed", "sentenceId":id, "attempt":attempt, "error":error,
+                    }));
+                }
+            }
+            BatchEvent::Finished(item) => {
+                if item.status == SentenceStatus::Completed {
+                    self.completed += 1;
+                } else {
+                    self.failed += 1;
+                }
+                let mut row = json!(item);
+                row["event"] = json!(item.status);
+                emit(row);
+                emit(json!({
+                    "event":"progress", "completed":self.completed,
+                    "failed":self.failed, "total":self.total,
+                }));
+            }
+        }
+    }
+}
+
+async fn run_batch(
+    engine: &DraftWhisperEngine,
+    parsed: &ParsedArgs,
+    project: Option<&str>,
+    ids: Option<Vec<String>>,
+    pending_only: bool,
+    out_dir: Option<&str>,
+) -> Result<Option<CommandOutput>, String> {
+    let stream = parsed.has_flag("jsonl")?;
+    let retry = !parsed.has_flag("no-retry")?;
+    let project_name = project.map(str::to_owned);
+    let report = std::sync::Arc::new(std::sync::Mutex::new(BatchReport::default()));
+    let observer = report.clone();
+    let result = engine
+        .generate_with_progress(project, ids, pending_only, retry, move |event| {
+            // Serialize worker events and their counters together even when takes finish out of order.
+            observer
+                .lock()
+                .unwrap()
+                .record(event, project_name.as_deref(), |row| {
+                    if stream {
+                        print_line(&row);
+                    }
+                });
+        })
+        .await?;
+    let export_result = out_dir.map(|dir| engine.export_project_audio(project, Path::new(dir)));
+    let exported = match &export_result {
+        Some(Ok(exported)) => Some(exported),
+        _ => None,
+    };
+    let mut output = batch_output(&result, exported);
+    let mut report = report.lock().unwrap();
+    if !report.errors.is_empty() {
+        output.json["requestErrors"] = Value::Array(std::mem::take(&mut report.errors));
+    }
+    if let Some(Err(export_error)) = export_result {
+        // Generation already finished and streamed. Keep requestErrors on the
+        // batch payload so a later export failure cannot drop them.
+        output.json["exportError"] = json!(export_error);
+        output.exit_code = 1;
+        output
+            .text
+            .push_str(&format!("\nExport failed: {export_error}"));
+    }
+    if stream {
+        output.json["event"] = json!("batch_completed");
+    }
+    Ok(Some(output))
+}
+
 fn batch_output(
     result: &GenerationBatchResult,
     exported: Option<&ProjectExportResult>,
@@ -950,6 +1089,7 @@ fn export_output(exported: &ProjectExportResult) -> CommandOutput {
 
 fn help_for_topic(topic: Option<&str>) -> &'static str {
     match topic {
+        Some("status") => "Usage:\n  draft-whisper status [--project <name>]\n\nWith --project, show the last saved take counts. Use _default for the unnamed project.",
         Some("doctor") => {
             "Usage:\n  draft-whisper doctor\n\nChecks storage directories, desktop app sync status, and configured TTS API readiness."
         }
@@ -963,9 +1103,9 @@ fn help_for_topic(topic: Option<&str>) -> &'static str {
             "Usage:\n  draft-whisper sentence add [--project <name>] --text <str> [--style <str>] [--index <n>]\n  draft-whisper sentence update [--project <name>] --id <id> [--text <str>] [--style <str>]\n  draft-whisper sentence delete [--project <name>] --id <id>\n  draft-whisper sentence reorder [--project <name>] --ids <id1,id2,...>"
         }
         Some("generate") => {
-            "Usage:\n  draft-whisper generate [--project <name>] [--ids <id1,id2,...>] [--all] [--dry-run] [--out-dir <path>]"
+            "Usage:\n  draft-whisper generate [--project <name>] [--ids <id1,id2,...>] [--all] [--dry-run] [--out-dir <path>] [--jsonl] [--no-retry]\n\nTransient failures are retried up to twice and may incur additional charges. Use --no-retry for one attempt."
         }
-        Some("retry") => "Usage:\n  draft-whisper retry [--project <name>] [--out-dir <path>]",
+        Some("retry") => "Usage:\n  draft-whisper retry [--project <name>] [--out-dir <path>] [--jsonl] [--no-retry]\n\nTransient failures are retried up to twice and may incur additional charges. Use --no-retry for one attempt.",
         Some("export") => {
             "Usage:\n  draft-whisper export [--project <name>] --dir <path>\n\nCopies completed audio files in script order and writes manifest.json into <path>."
         }
@@ -1154,6 +1294,87 @@ mod tests {
     }
 
     #[test]
+    fn reports_progress_in_completion_order() {
+        use dw_core::models::GenerationSentenceResult;
+        let mut report = BatchReport::default();
+        let mut rows = Vec::new();
+        let mut emit = |value| rows.push(value);
+        report.record(BatchEvent::BatchStarted(2), None, &mut emit);
+        for id in ["a", "b"] {
+            report.record(BatchEvent::Started(id), None, &mut emit);
+        }
+        for (id, status) in [
+            ("b", SentenceStatus::Completed),
+            ("a", SentenceStatus::Failed),
+        ] {
+            let item = GenerationSentenceResult {
+                sentence_id: id.to_owned(),
+                status,
+                audio_path: None,
+                duration: (id == "b").then_some(10.72),
+                error_message: None,
+            };
+            report.record(BatchEvent::Finished(&item), None, &mut emit);
+        }
+        assert_eq!(rows[3]["sentenceId"], "b");
+        assert_eq!(rows[3]["duration"], 10.72);
+        assert_eq!(rows[4]["failed"], 0);
+        assert_eq!(rows[5]["event"], "failed");
+        assert_eq!(
+            rows[6],
+            json!({"event":"progress","total":2,"completed":1,"failed":1})
+        );
+    }
+
+    #[test]
+    fn streams_empty_batches_and_reads_in_flight_counts_without_resetting_them() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (engine, dir) = temp_engine("progress");
+                for command in ["generate", "retry"] {
+                    let output = execute(&engine, &argv(&[command, "--jsonl", "--no-retry"]))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(output.json["event"], "batch_completed");
+                    assert_eq!(output.json["total"], 0);
+                }
+                for incompatible in ["--plain", "--json", "--dry-run"] {
+                    assert!(
+                        execute(&engine, &argv(&["generate", "--jsonl", incompatible]))
+                            .await
+                            .is_err()
+                    );
+                }
+                execute(&engine, &argv(&["script", "import", "--text", "one\ntwo"]))
+                    .await
+                    .unwrap();
+                engine
+                    .store()
+                    .update_project(None, |p| {
+                        p.sentences[0].status = SentenceStatus::Generating;
+                        p.sentences[1].status = SentenceStatus::Queued;
+                        Ok(())
+                    })
+                    .unwrap();
+                let status = execute(&engine, &argv(&["status", "--project", "_default"]))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(status.json["counts"]["generating"], 1);
+                assert_eq!(status.json["counts"]["queued"], 1);
+                assert_eq!(
+                    engine.store().load_project_raw(None).unwrap().sentences[1].status,
+                    SentenceStatus::Queued
+                );
+                let _ = std::fs::remove_dir_all(dir);
+            });
+    }
+
+    #[test]
     fn rejects_invalid_flags_and_missing_required_options() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1276,5 +1497,313 @@ mod tests {
 
             let _ = std::fs::remove_dir_all(dir);
         });
+    }
+
+    fn mimo_audio_body() -> String {
+        serde_json::json!({"choices":[{"message":{"audio":{"data":"UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA=="}}}]})
+            .to_string()
+    }
+
+    struct FixtureServer {
+        base_url: String,
+        accepts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FixtureServer {
+        fn start(responses: Vec<(u16, String)>) -> Self {
+            use std::io::{BufRead, BufReader, Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let accept_count = std::sync::Arc::clone(&accepts);
+            let stop_flag = std::sync::Arc::clone(&stop);
+            let thread = std::thread::spawn(move || {
+                let mut remaining = responses.into_iter();
+                while !stop_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut socket, _)) => {
+                            accept_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let Some((status, body)) = remaining.next() else {
+                                break;
+                            };
+                            let mut reader = BufReader::new(&socket);
+                            let mut length = 0;
+                            for line in reader.by_ref().lines() {
+                                let line = line.unwrap();
+                                if line.is_empty() {
+                                    break;
+                                }
+                                if let Some(size) =
+                                    line.to_lowercase().strip_prefix("content-length: ")
+                                {
+                                    length = size.parse().unwrap();
+                                }
+                            }
+                            reader.read_exact(&mut vec![0; length]).unwrap();
+                            write!(
+                                socket,
+                                "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .unwrap();
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                base_url: format!("http://{addr}"),
+                accepts,
+                stop,
+                thread: Some(thread),
+            }
+        }
+    }
+
+    impl Drop for FixtureServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    async fn setup_generation_project(
+        engine: &DraftWhisperEngine,
+        config_id: &str,
+        base_url: &str,
+        script: &str,
+    ) {
+        engine
+            .store()
+            .save_settings(dw_core::models::Settings {
+                concurrency: 1,
+                default_api_config_id: Some(config_id.into()),
+                api_configs: vec![dw_core::models::ApiConfig {
+                    id: config_id.into(),
+                    name: "Fixture".into(),
+                    provider: dw_core::models::ProviderId::Mimo,
+                    base_url: base_url.into(),
+                    created_at: 1,
+                    capabilities: dw_core::models::CapabilityMappings {
+                        basic: dw_core::models::CapabilityMapping {
+                            enabled: true,
+                            model_id: "mimo-v2.5-tts".into(),
+                            format_tests: Default::default(),
+                        },
+                        voice_design: dw_core::models::CapabilityMapping {
+                            enabled: false,
+                            model_id: String::new(),
+                            format_tests: Default::default(),
+                        },
+                        voice_clone: dw_core::models::CapabilityMapping {
+                            enabled: false,
+                            model_id: String::new(),
+                            format_tests: Default::default(),
+                        },
+                    },
+                    voices: vec![dw_core::models::ApiVoice {
+                        id: "Mia".into(),
+                        name: "Mia".into(),
+                    }],
+                }],
+                ..dw_core::models::Settings::default()
+            })
+            .unwrap();
+        dw_core::credentials::save_api_key(config_id, "fixture-key").unwrap();
+        engine.create_project("CliGen", None).await.unwrap();
+        engine
+            .configure_project(
+                Some("CliGen"),
+                ProjectConfigPatch {
+                    api_config_id: Some(Some(config_id.into())),
+                    mode: None,
+                    output_format: None,
+                    voice: Some("Mia".into()),
+                    voice_design_preset_id: None,
+                    voice_design_prompt: None,
+                    voice_clone_sample_id: None,
+                    voice_clone_path: None,
+                    performance_prompt: None,
+                },
+            )
+            .await
+            .unwrap();
+        engine
+            .import_script(Some("CliGen"), script, false)
+            .await
+            .unwrap();
+    }
+
+    fn assert_redacted(text: &str) {
+        for leak in [
+            "fixture-key",
+            "127.0.0.1",
+            "http://",
+            "private-secret",
+            "private payload",
+        ] {
+            assert!(
+                !text.to_ascii_lowercase().contains(leak),
+                "leaked {leak:?} in {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn generate_no_retry_uses_one_attempt_and_exits_2_on_failure() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (engine, dir) = temp_engine("cli-no-retry");
+                let server = FixtureServer::start(vec![(200, String::new())]);
+                let config_id = format!("cfg-cli-{}", uuid_like());
+                setup_generation_project(&engine, &config_id, &server.base_url, "one").await;
+                let output = execute(
+                    &engine,
+                    &argv(&["generate", "--project", "CliGen", "--json", "--no-retry"]),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(output.exit_code, 2);
+                assert_eq!(output.json["failed"], 1);
+                assert_eq!(server.accepts.load(std::sync::atomic::Ordering::SeqCst), 1);
+                let errors = output.json["requestErrors"].as_array().unwrap();
+                assert_eq!(errors.len(), 1);
+                assert_eq!(errors[0]["attempt"], 1);
+                let _ = dw_core::credentials::delete_api_key(&config_id);
+                let _ = std::fs::remove_dir_all(dir);
+            });
+    }
+
+    #[test]
+    fn generate_partial_failure_exits_2_through_cli_engine_path() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (engine, dir) = temp_engine("cli-partial");
+                let server = FixtureServer::start(vec![
+                    (200, mimo_audio_body()),
+                    (401, r#"{"error":"private payload"}"#.into()),
+                ]);
+                let config_id = format!("cfg-partial-{}", uuid_like());
+                setup_generation_project(&engine, &config_id, &server.base_url, "one\ntwo").await;
+                let exit = run(
+                    &engine,
+                    &argv(&["generate", "--project", "CliGen", "--json", "--no-retry"]),
+                    crate::args::OutputFormat::Json,
+                )
+                .await;
+                assert_eq!(exit, 2);
+                let stored = engine.get_project(Some("CliGen")).unwrap();
+                let completed = stored
+                    .sentences
+                    .iter()
+                    .filter(|s| s.status == SentenceStatus::Completed)
+                    .count();
+                let failed = stored
+                    .sentences
+                    .iter()
+                    .filter(|s| s.status == SentenceStatus::Failed)
+                    .count();
+                assert_eq!((completed, failed), (1, 1));
+                let _ = dw_core::credentials::delete_api_key(&config_id);
+                let _ = std::fs::remove_dir_all(dir);
+            });
+    }
+
+    #[test]
+    fn jsonl_export_failure_keeps_request_errors() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (engine, dir) = temp_engine("cli-export-fail");
+                std::fs::create_dir_all(&dir).unwrap();
+                let server =
+                    FixtureServer::start(vec![(401, r#"{"error":"private payload"}"#.into())]);
+                let config_id = format!("cfg-export-{}", uuid_like());
+                setup_generation_project(&engine, &config_id, &server.base_url, "one").await;
+                let blocked = dir.join("not-a-directory");
+                std::fs::write(&blocked, b"nope").unwrap();
+                let output = execute(
+                    &engine,
+                    &argv(&[
+                        "generate",
+                        "--project",
+                        "CliGen",
+                        "--jsonl",
+                        "--no-retry",
+                        "--out-dir",
+                        blocked.to_str().unwrap(),
+                    ]),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(output.exit_code, 1);
+                assert_eq!(output.json["event"], "batch_completed");
+                assert_eq!(output.json["failed"], 1);
+                assert!(!output.json["exportError"].as_str().unwrap().is_empty());
+                let encoded = output.json.to_string();
+                assert!(encoded.contains("requestErrors"));
+                assert_redacted(&encoded);
+                let _ = dw_core::credentials::delete_api_key(&config_id);
+                let _ = std::fs::remove_dir_all(dir);
+            });
+    }
+
+    #[test]
+    fn generate_redacts_transport_urls_in_request_errors() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (engine, dir) = temp_engine("cli-redact");
+                let config_id = format!("cfg-redact-{}", uuid_like());
+                setup_generation_project(
+                    &engine,
+                    &config_id,
+                    "http://127.0.0.1:1/private-secret-path",
+                    "one",
+                )
+                .await;
+                let output = execute(
+                    &engine,
+                    &argv(&["generate", "--project", "CliGen", "--json", "--no-retry"]),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(output.exit_code, 2);
+                let encoded = output.json.to_string();
+                assert_redacted(&encoded);
+                assert!(!encoded.contains("private-secret-path"));
+                let _ = dw_core::credentials::delete_api_key(&config_id);
+                let _ = std::fs::remove_dir_all(dir);
+            });
+    }
+
+    fn uuid_like() -> String {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+            .to_string()
     }
 }
